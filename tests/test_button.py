@@ -55,8 +55,9 @@ def test_gpio_button_wraps_gpiozero(monkeypatch):
     made = {}
 
     class StubButton:
-        def __init__(self, pin, pull_up, bounce_time):
+        def __init__(self, pin, pull_up, **extra):
             made["pin"], made["pull_up"] = pin, pull_up
+            assert not extra, "bounce_time breaks lgpio edge events on the Pi 5"
             self.when_pressed = None
 
         def close(self):

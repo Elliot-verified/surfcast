@@ -30,7 +30,9 @@ class GpioButton:
         self.pin = pin
         self.on_press = on_press
         self._pressed = threading.Event()
-        self._button = _Button(pin, pull_up=True, bounce_time=0.05)
+        # No bounce_time: with the lgpio backend on a Pi 5 it silences when_pressed entirely.
+        # A bouncy press just sets the event twice, which take() already collapses.
+        self._button = _Button(pin, pull_up=True)
         self._button.when_pressed = self._handle
 
     def _handle(self) -> None:
