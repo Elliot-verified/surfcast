@@ -6,16 +6,18 @@ from surfcast import motor, voice
 from surfcast.cli import main
 
 
-def test_rpm_scales_from_crawl_to_flat_out():
+def test_rpm_is_one_turn_per_wave_period():
     assert motor.rpm_for(None) == 1
     assert motor.rpm_for(0) == 1
-    assert motor.rpm_for(2) == 4
-    assert motor.rpm_for(4) == 8
-    assert motor.rpm_for(8) == 15
-    assert motor.rpm_for(20) == 15
-    heights = [0.5, 1, 2, 3, 5, 6, 8]
-    rpms = [motor.rpm_for(h) for h in heights]
-    assert rpms == sorted(rpms), "bigger waves never spin slower"
+    assert motor.rpm_for(10) == 6  # a 10 s swell: one turn every 10 s
+    assert motor.rpm_for(5) == 12
+    assert motor.rpm_for(4) == 15
+    assert motor.rpm_for(2) == 15  # capped at the sketch's maximum
+    assert motor.rpm_for(60) == 1
+    assert motor.rpm_for(90) == 1  # never slower than the sketch's minimum
+    periods = [4, 5, 6, 8, 10, 12, 15, 20]
+    rpms = [motor.rpm_for(p) for p in periods]
+    assert rpms == sorted(rpms, reverse=True), "longer periods never turn faster"
 
 
 def test_serial_motor_sets_speed_then_runs(sketch):
@@ -24,7 +26,7 @@ def test_serial_motor_sets_speed_then_runs(sketch):
     rod = motor.SerialMotor(port, log=seen.append)
     try:
         assert rod.send("5") == ["rpm = 5.00"]
-        rod.show(3)  # 3 ft -> 6 rpm
+        rod.show(10)  # 10 s period -> 6 rpm
         rod.stop()
     finally:
         rod.close()
@@ -42,9 +44,9 @@ def test_open_motor_explains_a_missing_port(tmp_path):
 
 def test_motor_cli_sends_commands_and_height(sketch, capsys):
     port, log = sketch
-    assert main(["motor", port, "10", "f", "--height", "4"]) == 0
-    assert log == ["10", "f", "8", "c"]
-    assert "4 ft waves -> 8 rpm" in capsys.readouterr().out
+    assert main(["motor", port, "10", "f", "--period", "8"]) == 0
+    assert log == ["10", "f", "8", "c"]  # 8 s period -> 8 rpm
+    assert "8 s period -> 8 rpm" in capsys.readouterr().out
 
 
 def test_motor_cli_fails_on_missing_port(tmp_path, capsys):
@@ -71,7 +73,7 @@ class Script:
         yield from self.lines
 
 
-def test_listen_spins_the_rod_to_match_the_waves_and_stops_on_quit(client):
+def test_listen_spins_the_rod_once_per_wave_and_stops_on_quit(client):
     rod = FakeMotor()
     rc = voice.listen(
         Script("what are the waves in rockaway", "quit"),
@@ -84,8 +86,8 @@ def test_listen_spins_the_rod_to_match_the_waves_and_stops_on_quit(client):
     )
     assert rc == 0
     assert [c[0] for c in rod.calls] == ["show", "stop"]
-    height = rod.calls[0][1]
-    assert height is not None and 0 < height < 30
+    period = rod.calls[0][1]
+    assert period is not None and 3 < period < 25  # the fixture's wave period in seconds
 
 
 def test_listen_cli_opens_the_motor_port_and_stops_it_at_exit(monkeypatch, sketch, client):
@@ -102,5 +104,23 @@ def test_listen_cli_opens_the_motor_port_and_stops_it_at_exit(monkeypatch, sketc
     monkeypatch.setattr(voice, "mic_chunks", lambda device: iter([b""]))
     monkeypatch.setattr(voice, "make_speaker", lambda device, enabled, voice: lambda t: None)
     assert main(["listen", "--once", "--no-speak", "--motor", port], client=client) == 0
-    assert log[1:] == ["c", "s"]  # rpm for the day's waves, run, then stop at exit
+    assert log[1:] == ["c", "s"]  # rpm for the day's wave period, run, then stop at exit
     assert 1 <= int(log[0]) <= 15
+
+
+def test_ask_mode_spins_the_rod_and_stops_it_on_exit(sketch, capsys, client):
+    port, log = sketch
+    assert main(["ask", "rockaway beach", "--motor", port], client=client) == 0
+    out = capsys.readouterr().out
+    assert "Rockaway Beach" in out
+    assert "Wave rod: one turn every" in out
+    assert log[1:] == ["c", "s"] and 1 <= int(log[0]) <= 15
+
+    log.clear()
+    assert main(["--motor", port, "ask", "malibu"], client=client) == 0  # flag before the command
+    assert log[1:] == ["c", "s"]
+
+
+def test_ask_mode_without_a_rod_is_unchanged(capsys, client):
+    assert main(["ask", "malibu"], client=client) == 0
+    assert "Wave rod" not in capsys.readouterr().out

@@ -40,7 +40,7 @@ def test_tcp_motor_talks_through_a_connected_bridge():
     thread.start()
     rod = motor.SerialMotor(f"tcp:{port}", log=logs.append)
     try:
-        rod.show(2)  # 2 ft -> 4 rpm
+        rod.show(15)  # 15 s period -> 4 rpm
         assert rod.send("s") == ["stopped"]
     finally:
         rod.close()

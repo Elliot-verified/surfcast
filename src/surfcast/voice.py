@@ -489,6 +489,14 @@ def wave_height(hours: list[ForecastHour], day_offset: int = 0) -> float | None:
     return max(waves) if waves else None
 
 
+def wave_period(hours: list[ForecastHour], day_offset: int = 0) -> float | None:
+    """That day's typical wave period in seconds (the median hour), or None without data."""
+    periods = sorted(
+        h.wave_period_s for h in day_hours(hours, day_offset) if h.wave_period_s is not None
+    )
+    return periods[len(periods) // 2] if periods else None
+
+
 def summarize(
     forecast: Forecast,
     hours: list[ForecastHour] | None = None,
@@ -647,7 +655,7 @@ def listen(
         out(report)
         speak(report)
         if motor and hours:
-            motor.show(wave_height(hours, day_offset(text)))
+            motor.show(wave_period(hours, day_offset(text)))
         if once:
             return 0
         awake = wake is None

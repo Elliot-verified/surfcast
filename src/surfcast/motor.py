@@ -21,20 +21,22 @@ from typing import Protocol
 
 DEFAULT_PORT = "/dev/ttyUSB0"
 MIN_RPM, MAX_RPM = 1, 15
-BIG_WAVE_FT = 8.0  # anything this size or bigger spins the rod flat out
 
 
 class Motor(Protocol):
-    def show(self, height_ft: float) -> None: ...
+    def show(self, period_s: float | None) -> None: ...
     def stop(self) -> None: ...
 
 
-def rpm_for(height_ft: float | None) -> int:
-    """Map wave height to rod speed: flat seas crawl at 1 rpm, 8 ft and up run at 15 rpm."""
-    if height_ft is None or height_ft <= 0:
+def rpm_for(period_s: float | None) -> int:
+    """One turn of the wave plate per wave: rpm = 60 / period, within the sketch's 1 to 15.
+
+    A 10 s swell turns at 6 rpm, a 5 s wind chop at 12 rpm; anything 4 s or shorter is capped
+    at 15 rpm and anything over a minute (or missing) idles at 1 rpm.
+    """
+    if period_s is None or period_s <= 0:
         return MIN_RPM
-    fraction = min(height_ft, BIG_WAVE_FT) / BIG_WAVE_FT
-    return max(MIN_RPM, min(MAX_RPM, round(MIN_RPM + fraction * (MAX_RPM - MIN_RPM))))
+    return max(MIN_RPM, min(MAX_RPM, round(60.0 / period_s)))
 
 
 def open_serial(port: str) -> int:
@@ -100,8 +102,8 @@ class SerialMotor:
                     self.log(f"motor< {text}")
         return replies
 
-    def show(self, height_ft: float | None) -> None:
-        self.send(str(rpm_for(height_ft)))
+    def show(self, period_s: float | None) -> None:
+        self.send(str(rpm_for(period_s)))
         self.send("c")
 
     def stop(self) -> None:

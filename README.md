@@ -102,13 +102,14 @@ surfcast listen --button 17 --motor /dev/ttyUSB0 # BCM pin 17 (header pin 11) to
 
 ### Kinetic wave rod
 
-Plug an ESP32 running the wave-motor sketch into USB and surfcast spins the
-rod to match the surf after each answer: flat seas crawl at 1 rpm, 8 ft and up
-run flat out at 15 rpm. No extra packages are needed.
+Plug an ESP32 running the wave-motor sketch into USB and surfcast turns the
+rod once per wave after each answer: a 10 s swell is 6 rpm, a 5 s chop is
+12 rpm, within the sketch's 1 to 15 rpm. No extra packages are needed.
 
 ```bash
-surfcast listen --motor /dev/ttyUSB0            # answer questions and spin the rod to match
-surfcast motor /dev/ttyUSB0 --height 4          # bench test: spin as if the waves were 4 ft
+surfcast --motor /dev/ttyUSB0                   # ask for a beach, show the forecast, spin the rod
+surfcast listen --motor /dev/ttyUSB0            # the same by voice
+surfcast motor /dev/ttyUSB0 --period 8          # bench test: spin as if the wave period were 8 s
 surfcast motor /dev/ttyUSB0 10 f r s            # raw sketch commands: 10 rpm, forward, reverse, stop
 ```
 
