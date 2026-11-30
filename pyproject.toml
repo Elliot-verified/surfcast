@@ -22,6 +22,7 @@ dependencies = []
 dev = ["pytest>=8", "ruff>=0.5"]
 voice = ["vosk>=0.3.45", "piper-tts>=1.3"]
 button = ["gpiozero>=2", "lgpio; sys_platform == 'linux'"]
+screen = ["adafruit-circuitpython-rgb-display", "adafruit-blinka", "pillow", "lgpio; sys_platform == 'linux'"]
 
 [project.scripts]
 surfcast = "surfcast.cli:main"

@@ -100,6 +100,13 @@ pip install "surfcast[button]"                  # gpiozero + lgpio (Raspberry Pi
 surfcast listen --button 17 --motor /dev/ttyUSB0 # BCM pin 17 (header pin 11) to GND
 ```
 
+Add `--default-spot rockaway` and a name it doesn't know, or eight seconds
+of silence after the press, gets Rockaway's report instead of an apology
+(`--answer-after` changes the wait). `--screen` puts the spot, wave height
+and period on an Adafruit Mini PiTFT after each answer (`pip install
+"surfcast[screen]"`). Both also work in text mode: `surfcast --screen
+--default-spot rockaway` answers for Rockaway when you just press Enter.
+
 ### Kinetic wave rod
 
 Plug an ESP32 running the wave-motor sketch into USB and surfcast turns the
@@ -124,7 +131,8 @@ network instead of opening a serial port. Two things can connect:
   surfcast bridge /dev/cu.usbserial-0001 10.56.130.14:5555      # on the laptop with the ESP32
   ```
 
-- the ESP32 itself over Wi-Fi, running
+- the ESP32 itself over Wi-Fi (as many boards as you like: every one that
+  connects gets the same commands, so several rods move together), running
   [`hardware/wave_motor_wifi/wave_motor_wifi.ino`](hardware/wave_motor_wifi/wave_motor_wifi.ino).
   Fill in the Wi-Fi name and password at the top, upload once over USB, and
   from then on the board only needs power: it finds the Pi by name

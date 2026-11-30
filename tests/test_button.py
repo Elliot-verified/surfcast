@@ -119,3 +119,78 @@ def test_listen_cli_wires_the_button(monkeypatch, capsys, client):
     monkeypatch.setattr(button, "GpioButton", broken)
     assert main(["listen", "--once", "--no-speak", "--button", "17"], client=client) == 1
     assert "gpiozero" in capsys.readouterr().err
+
+
+def test_unknown_name_after_a_press_falls_back_to_the_default_spot(client):
+    from surfcast.spots import find_spot
+
+    spoken: list[str] = []
+    printed: list[str] = []
+    push = FakeButton(presses_before={0})
+    rc = voice.listen(
+        Script("xyzzy nowhere"),
+        iter([b""]),
+        client,
+        button=push,
+        default_spot=find_spot("rockaway"),
+        speak=spoken.append,
+        out=printed.append,
+    )
+    assert rc == 0
+    assert "I'll go with Rockaway Beach." in spoken
+    assert any("Rockaway Beach" in line for line in printed)
+
+
+def test_saying_nothing_after_a_press_answers_with_the_default_spot(client):
+    import time
+
+    from surfcast.spots import find_spot
+
+    spoken: list[str] = []
+    printed: list[str] = []
+
+    class Silence:
+        def transcribe(self, chunks):
+            time.sleep(0.6)  # the mic hears nothing for a while
+            yield from ()
+
+    class Press:
+        on_press = None
+
+        def __init__(self):
+            self.armed = False
+
+        def take(self):
+            was, self.armed = self.armed, False
+            return was
+
+        def press(self):
+            self.armed = True
+            self.on_press()
+
+    push = Press()
+
+    class Rec(Silence):
+        def transcribe(self, chunks):
+            push.press()  # the button is pressed as listening starts
+            yield from super().transcribe(chunks)
+
+    rc = voice.listen(
+        Rec(),
+        iter([b""]),
+        client,
+        button=push,
+        default_spot=find_spot("rockaway"),
+        answer_after=0.1,
+        speak=spoken.append,
+        out=printed.append,
+    )
+    assert rc == 0
+    assert spoken[0] == "Which spot?"
+    assert "I'll go with Rockaway Beach." in spoken
+    assert any("Rockaway Beach" in line for line in printed)
+
+
+def test_listen_cli_rejects_an_unknown_default_spot(capsys, client):
+    assert main(["listen", "--default-spot", "atlantis", "--no-speak"], client=client) == 2
+    assert "default-spot" in capsys.readouterr().err

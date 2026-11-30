@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from surfcast import __version__, bridge, button, motor, voice
+from surfcast import __version__, bridge, button, motor, screen, voice
 from surfcast.client import ForecastError, SurfForecastClient
 from surfcast.format import render_csv, render_json, render_table
 from surfcast.models import Spot
@@ -26,6 +26,15 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PORT",
         default=None,
         help="wave-rod ESP32 for ask mode: a serial port like /dev/ttyUSB0, or tcp:5555",
+    )
+    parser.add_argument(
+        "--default-spot",
+        metavar="SPOT",
+        default=None,
+        help="spot to use when you just press Enter in ask mode, e.g. rockaway",
+    )
+    parser.add_argument(
+        "--screen", action="store_true", help="show spot, size and period on the Pi's screen"
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -55,6 +64,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="spin the wave rod at the spot's wave period (serial port or tcp:5555)",
     )
+    ask.add_argument(
+        "--default-spot",
+        metavar="SPOT",
+        default=argparse.SUPPRESS,
+        help="spot to use when you just press Enter, e.g. rockaway",
+    )
+    ask.add_argument(
+        "--screen",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="show spot, size and period on the Pi's screen",
+    )
 
     ls = sub.add_parser(
         "listen", help="voice mode: ask about a spot, hear the surf report (needs [voice])"
@@ -79,6 +100,21 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         metavar="GPIO",
         help="BCM pin of a push button to GND; wait for a press instead of a wake phrase",
+    )
+    ls.add_argument(
+        "--default-spot",
+        metavar="SPOT",
+        help="with --button: spot to use for an unknown name or when nothing is said",
+    )
+    ls.add_argument(
+        "--answer-after",
+        type=float,
+        default=8.0,
+        metavar="SECONDS",
+        help="with --button and --default-spot: how long to wait for a name (default 8)",
+    )
+    ls.add_argument(
+        "--screen", action="store_true", help="show spot, size and period on the Pi's screen"
     )
     ls.add_argument("--once", action="store_true", help="exit after the first forecast")
     ls.add_argument("--days", type=int, default=3, help="forecast days, 1-16 (default 3)")
@@ -117,13 +153,17 @@ def resolve_spot(args: argparse.Namespace) -> Spot:
 
 
 def ask(
-    args: argparse.Namespace, client: SurfForecastClient, rod: motor.Motor | None = None
+    args: argparse.Namespace,
+    client: SurfForecastClient,
+    rod: motor.Motor | None = None,
+    display: screen.Screen | None = None,
 ) -> int:
     """Interactive mode: ask where, answer with the forecast, repeat until the user is done.
 
     With a ``rod``, each answer also sets the wave rod turning once per wave period.
     """
     place = " ".join(args.place).strip()
+    default = getattr(args, "default_spot", None)
     asked = False
     while True:
         if not place:
@@ -133,6 +173,8 @@ def ask(
                 print()
                 return 0
             asked = True
+            if not place and default:
+                place = default
             if not place or place.lower() in QUIT_WORDS:
                 return 0
 
@@ -149,6 +191,8 @@ def ask(
             print(f"\nHere is the surf forecast for {spot.name}:\n")
             print(render_table(forecast, hours))
             print()
+            if display:
+                display.show(spot.name, voice.wave_height(hours), voice.wave_period(hours))
             if rod:
                 spin_rod(rod, hours)
         if not asked:
@@ -168,6 +212,13 @@ def spin_rod(rod: motor.Motor, hours: list) -> None:
 
 def listen_command(args: argparse.Namespace, client: SurfForecastClient) -> int:
     wake = None if args.no_wake or args.wake == "" else (args.wake or voice.DEFAULT_WAKE)
+    default_spot = None
+    if args.default_spot:
+        try:
+            default_spot = find_spot(args.default_spot)
+        except (KeyError, ValueError) as exc:
+            print(f"error: --default-spot: {exc.args[0] if exc.args else exc}", file=sys.stderr)
+            return 2
     try:
         transcriber = voice.VoskTranscriber(
             model_dir=args.model,
@@ -188,6 +239,7 @@ def listen_command(args: argparse.Namespace, client: SurfForecastClient) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 1
     rod = motor.open_motor(args.motor)
+    display = screen.open_screen(args.screen)
     try:
         return voice.listen(
             transcriber,
@@ -199,6 +251,9 @@ def listen_command(args: argparse.Namespace, client: SurfForecastClient) -> int:
             speak=speak,
             motor=rod,
             button=push,
+            default_spot=default_spot,
+            answer_after=args.answer_after,
+            screen=display,
         )
     except KeyboardInterrupt:
         print()
@@ -209,6 +264,8 @@ def listen_command(args: argparse.Namespace, client: SurfForecastClient) -> int:
             rod.close()
         if push:
             push.close()
+        if display:
+            display.close()
 
 
 def motor_command(args: argparse.Namespace) -> int:
@@ -234,8 +291,9 @@ def main(argv: list[str] | None = None, client: SurfForecastClient | None = None
         if args.command is None:
             args.place, args.days, args.all_hours = [], 3, False
         rod = motor.open_motor(args.motor)
+        display = screen.open_screen(getattr(args, "screen", False))
         try:
-            return ask(args, client or SurfForecastClient(), rod)
+            return ask(args, client or SurfForecastClient(), rod, display)
         except KeyboardInterrupt:
             print()
             return 0
@@ -243,6 +301,8 @@ def main(argv: list[str] | None = None, client: SurfForecastClient | None = None
             if rod:
                 rod.stop()
                 rod.close()
+            if display:
+                display.close()
 
     if args.command == "listen":
         return listen_command(args, client or SurfForecastClient())

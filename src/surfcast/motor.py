@@ -15,6 +15,7 @@ import select
 import socket
 import sys
 import termios
+import threading
 import time
 from collections.abc import Callable
 from typing import Protocol
@@ -54,70 +55,17 @@ def open_serial(port: str) -> int:
 
 
 class SerialMotor:
-    """Talk to the sketch over a serial port, or over a TCP link from ``surfcast bridge``."""
+    """Talk to the sketch over a USB serial port (no DTR/RTS toggling, so no reset)."""
 
     def __init__(self, port: str = DEFAULT_PORT, *, log: Callable[[str], None] = print) -> None:
         self.port = port
         self.log = log
-        self._sockets: list[socket.socket] = []
-        if port.startswith("tcp:"):
-            self.fd = self._accept_bridge(int(port[4:]))
-        else:
-            self.fd = open_serial(port)
+        self.fd = open_serial(port)
         self._buffer = b""
-
-    def _accept_bridge(self, tcp_port: int) -> int:
-        server = socket.socket()
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind(("", tcp_port))
-        server.listen(1)
-        self._sockets = [server]
-        self.log(f"motor: waiting for the rod (bridge or Wi-Fi board) on port {tcp_port}...")
-        return self._accept()
-
-    def _accept(self, timeout: float | None = None) -> int:
-        """Wait for the rod to connect; -1 if nobody turned up within ``timeout`` seconds."""
-        server = self._sockets[-1]
-        server.settimeout(timeout)
-        try:
-            conn, peer = server.accept()
-        except TimeoutError:
-            return -1
-        self.log(f"motor: rod connected from {peer[0]}")
-        conn.setblocking(False)
-        self._sockets = [conn, server]
-        self._buffer = b""
-        return conn.fileno()
-
-    def _lost(self, why: str) -> None:
-        """The TCP peer went away: drop it; the next send waits briefly for it to come back."""
-        self.log(f"motor: rod link lost ({why}); it can reconnect any time")
-        self._sockets[0].close()
-        self._sockets = self._sockets[1:]
-        self.fd = -1
-
-    @property
-    def _networked(self) -> bool:
-        return bool(self._sockets)
 
     def send(self, command: str, wait: float = 2.0) -> list[str]:
-        """Send one command line and return the reply lines seen within ``wait`` seconds.
-
-        Over TCP a vanished rod never blocks the caller for more than a few seconds: the
-        command is skipped with a log line and the link is retried on the next send.
-        """
-        if self.fd < 0 and self._networked:
-            self.fd = self._accept(timeout=5)
-            if self.fd < 0:
-                self.log(f"motor: rod not connected; skipped {command!r}")
-                return []
-        try:
-            os.write(self.fd, (command.strip() + "\n").encode())
-        except OSError as exc:
-            if not self._networked:
-                raise
-            self._lost(exc.strerror or str(exc))
-            return []
+        """Send one command line and return the reply lines seen within ``wait`` seconds."""
+        os.write(self.fd, (command.strip() + "\n").encode())
         self.log(f"motor> {command}")
         replies: list[str] = []
         deadline = time.monotonic() + wait
@@ -128,18 +76,9 @@ class SerialMotor:
                     break
                 continue
             try:
-                data = os.read(self.fd, 4096)
+                self._buffer += os.read(self.fd, 4096)
             except BlockingIOError:
                 continue
-            except OSError as exc:
-                if not self._networked:
-                    raise
-                self._lost(exc.strerror or str(exc))
-                break
-            if data == b"" and self._networked:
-                self._lost("peer closed")
-                break
-            self._buffer += data
             while b"\n" in self._buffer:
                 line, self._buffer = self._buffer.split(b"\n", 1)
                 text = line.decode(errors="replace").strip()
@@ -156,23 +95,120 @@ class SerialMotor:
         self.send("s")
 
     def close(self) -> None:
-        if self._sockets:
-            for sock in self._sockets:
-                sock.close()
-            self._sockets = []
-        elif self.fd >= 0:
+        if self.fd >= 0:
             os.close(self.fd)
         self.fd = -1
+
+
+class NetMotor:
+    """Any number of rods over TCP: ``surfcast bridge`` instances and/or Wi-Fi boards.
+
+    Boards connect whenever they like (a background thread keeps accepting), every command
+    goes to all of them, and a board that drops off is forgotten until it reconnects.
+    """
+
+    def __init__(self, tcp_port: int, *, log: Callable[[str], None] = print) -> None:
+        self.log = log
+        self.boards: dict[socket.socket, str] = {}
+        self._lock = threading.Lock()
+        self._buffers: dict[socket.socket, bytes] = {}
+        self._server = socket.socket()
+        self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._server.bind(("", tcp_port))
+        self._server.listen(4)
+        self.log(f"motor: waiting for the rod (bridge or Wi-Fi board) on port {tcp_port}...")
+        self._thread = threading.Thread(target=self._accept_forever, daemon=True)
+        self._thread.start()
+
+    def _accept_forever(self) -> None:
+        while True:
+            try:
+                conn, peer = self._server.accept()
+            except OSError:
+                return  # closed
+            conn.setblocking(False)
+            with self._lock:
+                self.boards[conn] = peer[0]
+                self._buffers[conn] = b""
+            self.log(f"motor: rod connected from {peer[0]} ({len(self.boards)} connected)")
+
+    def wait_for_board(self, timeout: float | None = None) -> bool:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self.boards:
+            if deadline is not None and time.monotonic() > deadline:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def _drop(self, conn: socket.socket, why: str) -> None:
+        peer = self.boards.pop(conn, "?")
+        self._buffers.pop(conn, None)
+        conn.close()
+        self.log(f"motor: rod at {peer} went away ({why}); {len(self.boards)} connected")
+
+    def send(self, command: str, wait: float = 2.0) -> list[str]:
+        """Send one command line to every rod; return the reply lines seen within ``wait`` s."""
+        with self._lock:
+            if not self.boards:
+                self.log(f"motor: no rod connected; skipped {command!r}")
+                return []
+            for conn in list(self.boards):
+                try:
+                    conn.sendall((command.strip() + "\n").encode())
+                except OSError as exc:
+                    self._drop(conn, exc.strerror or str(exc))
+            self.log(f"motor> {command}")
+            replies: list[str] = []
+            answered: set[socket.socket] = set()
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline and len(answered) < len(self.boards):
+                ready, _, _ = select.select(list(self.boards), [], [], 0.1)
+                for conn in ready:
+                    try:
+                        data = conn.recv(4096)
+                    except BlockingIOError:
+                        continue
+                    except OSError as exc:
+                        self._drop(conn, exc.strerror or str(exc))
+                        continue
+                    if not data:
+                        self._drop(conn, "peer closed")
+                        continue
+                    self._buffers[conn] += data
+                    while b"\n" in self._buffers[conn]:
+                        line, self._buffers[conn] = self._buffers[conn].split(b"\n", 1)
+                        text = line.decode(errors="replace").strip()
+                        if text:
+                            replies.append(text)
+                            answered.add(conn)
+                            self.log(f"motor< {text}")
+            return replies
+
+    def show(self, period_s: float | None) -> None:
+        self.send(str(rpm_for(period_s)))
+        self.send("c")
+
+    def stop(self) -> None:
+        self.send("s")
+
+    def close(self) -> None:
+        with self._lock:
+            for conn in list(self.boards):
+                conn.close()
+            self.boards.clear()
+        self._server.close()
 
 
 def open_motor(
     port: str | None,
     log: Callable[[str], None] = lambda text: print(text, file=sys.stderr),
-) -> SerialMotor | None:
+) -> SerialMotor | NetMotor | None:
     """Open the motor port, or explain why not and carry on without one."""
     if not port:
         return None
     try:
+        if port.startswith("tcp:"):
+            return NetMotor(int(port[4:]), log=log)
         return SerialMotor(port, log=log)
     except OSError as exc:
         log(f"motor: cannot open {port} ({exc.strerror or exc}); running without the rod")

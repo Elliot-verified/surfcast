@@ -31,8 +31,9 @@ from typing import Any, Protocol
 from surfcast.button import Button
 from surfcast.client import ForecastError, SurfForecastClient
 from surfcast.format import render_table
-from surfcast.models import Forecast, ForecastHour
+from surfcast.models import Forecast, ForecastHour, Spot
 from surfcast.motor import Motor
+from surfcast.screen import Screen
 from surfcast.spots import ALIASES, SPOTS, _normalize, find_spot
 
 SAMPLE_RATE = 16000
@@ -595,6 +596,9 @@ def listen(
     speak: Speaker = lambda text: None,
     motor: Motor | None = None,
     button: Button | None = None,
+    default_spot: Spot | None = None,
+    answer_after: float = 8.0,
+    screen: Screen | None = None,
     out: Callable[[str], None] = print,
     err: Callable[[str], None] = lambda text: print(text, file=sys.stderr),
 ) -> int:
@@ -602,61 +606,99 @@ def listen(
 
     With a ``motor``, each answer also sets the wave rod spinning at a speed to match the surf.
     With a ``button``, speech is ignored until it is pressed; the press asks "Which spot?" and
-    the next thing said is the question, no wake phrase needed.
+    the next thing said is the question, no wake phrase needed. With a ``default_spot`` too,
+    an unknown name gets that spot, and so does saying nothing for ``answer_after`` seconds.
     """
     gate = MicGate(chunks)
     speak = gate.guard(speak)
+    lock = threading.Lock()  # the button's timer and the speech loop never answer at once
+    stop = threading.Event()
+
+    def answer(text: str) -> bool:
+        """Report (and spin) for the spot named in ``text``; False if nothing could be said."""
+        with lock:
+            try:
+                spot = find_spot(text)
+            except (KeyError, ValueError) as exc:
+                if default_spot is None:
+                    err(f"Sorry, {exc.args[0] if exc.args else exc}")
+                    speak(_spoken_error(exc))
+                    return False
+                spot = default_spot
+                speak(f"I'll go with {spot.name.split(' (')[0]}.")
+            try:
+                forecast = client.forecast(spot, days=max(days, 1 + day_offset(text)))
+            except ForecastError as exc:
+                err(f"Sorry, {exc.args[0] if exc.args else exc}")
+                speak(_spoken_error(exc))
+                return False
+            hours = forecast.daylight()
+            out(f"\nHere is the surf forecast for {spot.name}:\n")
+            out(render_table(forecast, hours))
+            out("")
+            report = summarize(forecast, hours, day_offset=day_offset(text))
+            out(report)
+            if screen and hours:
+                offset = day_offset(text)
+                screen.show(spot.name, wave_height(hours, offset), wave_period(hours, offset))
+            speak(report)
+            if motor and hours:
+                motor.show(wave_period(hours, day_offset(text)))
+            return True
+
+    def pressed() -> None:
+        speak("Which spot?")
+        if default_spot is None or not button:
+            return
+
+        def fallback() -> None:  # nobody said anything: go with the default
+            if not stop.wait(answer_after) and button.take():
+                answer("")
+                if once:
+                    stop.set()
+
+        threading.Thread(target=fallback, daemon=True).start()
+
     if button:
-        button.on_press = lambda: speak("Which spot?")
+        button.on_press = pressed
         out("Press the button, then say a surf spot.")
+        if screen:
+            screen.message("Press the button, then say a surf spot.")
     elif wake:
         out(f'Listening. Ask "what are the waves in rockaway?" or say "{wake}" and a spot name.')
     else:
         out("Listening. Say the name of a surf spot.")
     awake = wake is None
 
-    for text in transcriber.transcribe(gate):
-        out(f"Heard: {text}")
-        text = " ".join(
-            word for word in text.split() if word != "[unk]"
-        )  # drop unknown-word markers
-        if button:
-            if not text.strip() or not button.take():
-                continue  # nobody pressed the button for this
-        elif wake:
-            heard_wake, text = _strip_wake(text, wake)
-            if heard_wake:
-                awake = True
-                if not text.strip():
-                    speak("Yeah? Which spot?")
+    try:
+        for text in transcriber.transcribe(gate):
+            if stop.is_set():
+                return 0
+            out(f"Heard: {text}")
+            text = " ".join(
+                word for word in text.split() if word != "[unk]"
+            )  # drop unknown-word markers
+            if button:
+                if not text.strip() or not button.take():
+                    continue  # nobody pressed the button for this
+            elif wake:
+                heard_wake, text = _strip_wake(text, wake)
+                if heard_wake:
+                    awake = True
+                    if not text.strip():
+                        speak("Yeah? Which spot?")
+                        continue
+                elif not awake and not is_question(text):
                     continue
-            elif not awake and not is_question(text):
-                continue
-        if _normalize(text) in QUIT_WORDS:
-            speak("Catch you later.")
-            if motor:
-                motor.stop()
-            return 0
+            if _normalize(text) in QUIT_WORDS:
+                speak("Catch you later.")
+                if motor:
+                    motor.stop()
+                return 0
 
-        try:
-            spot = find_spot(text)
-            forecast = client.forecast(spot, days=max(days, 1 + day_offset(text)))
-        except (KeyError, ValueError, ForecastError) as exc:
-            message = exc.args[0] if exc.args else str(exc)
-            err(f"Sorry, {message}")
-            speak(_spoken_error(exc))
-            continue
-
-        hours = forecast.daylight()
-        out(f"\nHere is the surf forecast for {spot.name}:\n")
-        out(render_table(forecast, hours))
-        out("")
-        report = summarize(forecast, hours, day_offset=day_offset(text))
-        out(report)
-        speak(report)
-        if motor and hours:
-            motor.show(wave_period(hours, day_offset(text)))
-        if once:
-            return 0
-        awake = wake is None
-    return 0
+            if answer(text) and once:
+                return 0
+            awake = wake is None
+        return 0
+    finally:
+        stop.set()

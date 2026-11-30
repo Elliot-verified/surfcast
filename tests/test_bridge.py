@@ -15,31 +15,42 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
+def fake_board(port: int, answers: int, seen: list[str]) -> threading.Thread:
+    """A pretend ESP32 that connects, answers ``answers`` commands like the sketch, and leaves."""
+
+    def run():
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.settimeout(5)
+            buf = b""
+            done = 0
+            while done < answers:
+                data = sock.recv(64)
+                if not data:
+                    return
+                buf += data
+                while b"\n" in buf and done < answers:
+                    line, buf = buf.split(b"\n", 1)
+                    cmd = line.decode().strip()
+                    seen.append(cmd)
+                    reply = {"c": "running; send s to stop", "s": "stopped"}.get(cmd)
+                    reply = reply or f"rpm = {float(cmd):.2f}"
+                    sock.sendall((reply + "\r\n").encode())
+                    done += 1
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
 def test_tcp_motor_talks_through_a_connected_bridge():
     port = free_port()
     logs: list[str] = []
     seen: list[str] = []
-
-    def fake_bridge():
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
-            buf = b""
-            while b"\n" not in buf or buf.count(b"\n") < 3:
-                chunk = sock.recv(64)
-                if not chunk:
-                    break
-                buf += chunk
-                for line in buf.split(b"\n")[:-1]:
-                    cmd = line.decode()
-                    if cmd not in seen:
-                        seen.append(cmd)
-                        reply = {"c": "running; send s to stop", "s": "stopped"}.get(cmd)
-                        reply = reply or f"rpm = {float(cmd):.2f}"
-                        sock.sendall((reply + "\r\n").encode())
-
-    thread = threading.Thread(target=fake_bridge, daemon=True)
-    thread.start()
-    rod = motor.SerialMotor(f"tcp:{port}", log=logs.append)
+    rod = motor.open_motor(f"tcp:{port}", log=logs.append)
+    assert isinstance(rod, motor.NetMotor)
+    thread = fake_board(port, 3, seen)
     try:
+        assert rod.wait_for_board(timeout=5)
         rod.show(15)  # 15 s period -> 4 rpm
         assert rod.send("s") == ["stopped"]
     finally:
@@ -48,6 +59,29 @@ def test_tcp_motor_talks_through_a_connected_bridge():
     assert seen == ["4", "c", "s"]
     assert any("waiting for the rod" in line for line in logs)
     assert any("rod connected" in line for line in logs)
+
+
+def test_tcp_motor_drives_every_connected_board_at_once():
+    port = free_port()
+    logs: list[str] = []
+    seen_a: list[str] = []
+    seen_b: list[str] = []
+    rod = motor.NetMotor(port, log=logs.append)
+    a = fake_board(port, 2, seen_a)
+    b = fake_board(port, 2, seen_b)
+    try:
+        deadline = __import__("time").monotonic() + 5
+        while len(rod.boards) < 2 and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.05)
+        assert len(rod.boards) == 2
+        assert sorted(rod.send("10")) == ["rpm = 10.00", "rpm = 10.00"]
+        assert rod.send("s") == ["stopped", "stopped"]
+    finally:
+        rod.close()
+    a.join(timeout=5)
+    b.join(timeout=5)
+    assert seen_a == ["10", "s"] and seen_b == ["10", "s"]
+    assert any("(2 connected)" in line for line in logs)
 
 
 def test_bridge_pumps_bytes_both_ways(sketch):
@@ -120,52 +154,25 @@ def test_bridge_notices_the_serial_port_going_away(sketch_pty):
 
 def test_tcp_motor_survives_a_board_that_drops_and_reconnects():
     """A rebooting Wi-Fi board comes back without restarting surfcast, and while it is away
-    a send gives up quickly instead of hanging the voice loop."""
+    a send is skipped instead of hanging the voice loop."""
     port = free_port()
     logs: list[str] = []
-
-    def board(answers: int):
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
-            sock.settimeout(5)
-            for _ in range(answers):
-                data = sock.recv(64)
-                if not data:
-                    return
-                cmd = data.decode().strip()
-                reply = "stopped" if cmd == "s" else f"rpm = {float(cmd):.2f}"
-                sock.sendall((reply + "\r\n").encode())
-
-    first = threading.Thread(target=board, args=(1,), daemon=True)
-    first.start()
-    rod = motor.SerialMotor(f"tcp:{port}", log=logs.append)
+    seen: list[str] = []
+    rod = motor.NetMotor(port, log=logs.append)
     try:
+        first = fake_board(port, 1, seen)
+        assert rod.wait_for_board(timeout=5)
         assert rod.send("5") == ["rpm = 5.00"]
         first.join(timeout=5)  # the board "reboots": its socket is gone
         assert rod.send("s") == []  # noticed, not hung
-        assert any("rod link lost" in line for line in logs)
-        second = threading.Thread(target=board, args=(1,), daemon=True)
-        second.start()
-        assert rod.send("s") == ["stopped"]  # the new connection is picked up
+        assert rod.send("s") == []
+        assert any("went away" in line for line in logs)
+        assert any("skipped 's'" in line for line in logs)
+        second = fake_board(port, 1, seen)
+        assert rod.wait_for_board(timeout=5)
+        assert rod.send("s") == ["stopped"]
         second.join(timeout=5)
     finally:
         rod.close()
-    assert logs.count("motor: rod connected from 127.0.0.1") == 2
-
-
-def test_tcp_motor_skips_commands_while_the_board_is_away(monkeypatch):
-    port = free_port()
-    logs: list[str] = []
-
-    def board():
-        with socket.create_connection(("127.0.0.1", port), timeout=5):
-            pass  # connects and leaves straight away
-
-    threading.Thread(target=board, daemon=True).start()
-    rod = motor.SerialMotor(f"tcp:{port}", log=logs.append)
-    monkeypatch.setattr(rod, "_accept", lambda timeout=None: -1)  # nobody comes back
-    try:
-        assert rod.send("c") == []
-        assert rod.send("s") == []
-    finally:
-        rod.close()
-    assert any("skipped 's'" in line for line in logs)
+    assert seen == ["5", "s"]
+    assert sum("rod connected from" in line for line in logs) == 2
