@@ -68,3 +68,15 @@ def sketch():
     stop.set()
     os.close(slave)
     os.close(master)
+
+
+@pytest.fixture
+def sketch_pty():
+    """A bare pseudo-terminal pair: (master fd, slave path), with nothing answering."""
+    master, slave = os.openpty()
+    yield master, os.ttyname(slave)
+    os.close(slave)
+    try:
+        os.close(master)
+    except OSError:
+        pass

@@ -83,9 +83,36 @@ def test_bridge_pumps_bytes_both_ways(sketch):
 def test_bridge_reports_a_missing_serial_port_and_a_dead_listener(tmp_path):
     logs: list[str] = []
     assert bridge.run(str(tmp_path / "nope"), "127.0.0.1", 1, log=logs.append, once=True) == 1
-    assert "cannot open" in logs[0]
+    assert any("cannot open" in line for line in logs)
 
 
 def test_bridge_cli_validates_the_target(capsys):
     assert main(["bridge", "/dev/null", "nonsense"]) == 2
     assert "HOST:PORT" in capsys.readouterr().err
+
+
+def test_bridge_notices_the_serial_port_going_away(sketch_pty):
+    """Unplugging the ESP32 must not crash the bridge; it reports it and waits for the port."""
+    master, slave_name = sketch_pty
+    tcp_port = free_port()
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", tcp_port))
+    server.listen(1)
+    logs: list[str] = []
+    result: dict[str, int] = {}
+
+    def run_bridge():
+        result["rc"] = bridge.run(slave_name, "127.0.0.1", tcp_port, log=logs.append, once=True)
+
+    thread = threading.Thread(target=run_bridge, daemon=True)
+    thread.start()
+    conn, _ = server.accept()
+    import os
+
+    os.close(master)  # the "USB cable" is pulled
+    thread.join(timeout=5)
+    conn.close()
+    server.close()
+    assert result["rc"] == 1
+    assert any("went away" in line for line in logs)
