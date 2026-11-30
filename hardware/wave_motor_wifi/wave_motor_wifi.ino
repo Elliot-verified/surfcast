@@ -24,7 +24,7 @@
 const char* WIFI_SSID = "YOUR-WIFI-NAME";
 const char* WIFI_PASS = "YOUR-WIFI-PASSWORD";
 const char* PI_HOST   = "raspberrypi";      // the Pi's hostname (found as raspberrypi.local)
-const char* PI_IP     = "10.56.130.14";     // used only if the name lookup fails
+const char* PI_IP     = "172.20.10.13";     // the Pi on the hotspot; used only if the name lookup fails
 const uint16_t PI_PORT = 5555;
 // -------------------------------------------------------------------------------------------
 
@@ -101,18 +101,26 @@ void feed(Stream& in, String& line) {
 
 // ---- network ------------------------------------------------------------------------------
 
+unsigned long wifiStartedAt = 0;
+
 void connectWifi() {
   if (WiFi.status() == WL_CONNECTED) return;
-  Serial.print("wifi: joining "); Serial.println(WIFI_SSID);
-  WiFi.mode(WIFI_STA);
-  WiFi.setHostname("waverod");
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  // Start (or, after 30 s without luck, restart) the join; in between just let it work.
+  if (wifiStartedAt == 0 || millis() - wifiStartedAt > 30000) {
+    if (wifiStartedAt != 0) WiFi.disconnect();
+    Serial.print("wifi: joining "); Serial.println(WIFI_SSID);
+    WiFi.mode(WIFI_STA);
+    WiFi.setHostname("waverod");
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    wifiStartedAt = millis();
+  }
   for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(250);  // up to 10 s
   if (WiFi.status() == WL_CONNECTED) {
     Serial.print("wifi: connected, address "); Serial.println(WiFi.localIP());
     MDNS.begin("waverod");
+    wifiStartedAt = 0;
   } else {
-    Serial.println("wifi: not connected yet, will keep trying");
+    Serial.println("wifi: not connected yet (hotspot off, out of range, or wrong password)");
   }
 }
 
