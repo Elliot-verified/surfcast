@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from surfcast import __version__, motor
+from surfcast import __version__, button, motor
 from surfcast.client import ForecastError, SurfForecastClient
 from surfcast.format import render_csv, render_json, render_table
 from surfcast.models import Spot
@@ -61,6 +61,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--motor",
         metavar="PORT",
         help="serial port of the wave-rod ESP32, e.g. /dev/ttyUSB0; spins it to match the surf",
+    )
+    ls.add_argument(
+        "--button",
+        type=int,
+        metavar="GPIO",
+        help="BCM pin of a push button to GND; wait for a press instead of a wake phrase",
     )
     ls.add_argument("--once", action="store_true", help="exit after the first forecast")
     ls.add_argument("--days", type=int, default=3, help="forecast days, 1-16 (default 3)")
@@ -141,6 +147,13 @@ def listen_command(args: argparse.Namespace, client: SurfForecastClient) -> int:
     speak = voice.make_speaker(
         args.speaker, enabled=not args.no_speak, voice=args.voice or voice.DEFAULT_VOICE
     )
+    push = None
+    if args.button is not None:
+        try:
+            push = button.GpioButton(args.button)
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
     rod = motor.open_motor(args.motor)
     try:
         return voice.listen(
@@ -152,6 +165,7 @@ def listen_command(args: argparse.Namespace, client: SurfForecastClient) -> int:
             once=args.once,
             speak=speak,
             motor=rod,
+            button=push,
         )
     except KeyboardInterrupt:
         print()
@@ -160,6 +174,8 @@ def listen_command(args: argparse.Namespace, client: SurfForecastClient) -> int:
         if rod:
             rod.stop()
             rod.close()
+        if push:
+            push.close()
 
 
 def motor_command(args: argparse.Namespace) -> int:

@@ -89,6 +89,17 @@ surfcast listen --audio clip.wav                         # transcribe a recordin
 Without `piper-tts` installed, surfcast falls back to `espeak-ng` if present.
 Say "quit" to stop.
 
+### Push button
+
+For a display, wire a push button between a GPIO pin and GND on the Pi and
+surfcast waits for a press instead of a wake phrase. The press asks "Which
+spot?" and the next thing said is the question.
+
+```bash
+pip install "surfcast[button]"                  # gpiozero + lgpio (Raspberry Pi only)
+surfcast listen --button 17 --motor /dev/ttyUSB0 # BCM pin 17 (header pin 11) to GND
+```
+
 ### Kinetic wave rod
 
 Plug an ESP32 running the wave-motor sketch into USB and surfcast spins the

@@ -26,6 +26,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
 
+from surfcast.button import Button
 from surfcast.client import ForecastError, SurfForecastClient
 from surfcast.format import render_table
 from surfcast.models import Forecast, ForecastHour
@@ -523,14 +524,20 @@ def listen(
     once: bool = False,
     speak: Speaker = lambda text: None,
     motor: Motor | None = None,
+    button: Button | None = None,
     out: Callable[[str], None] = print,
     err: Callable[[str], None] = lambda text: print(text, file=sys.stderr),
 ) -> int:
     """Answer spoken questions until the audio ends, the user says quit, or --once fires.
 
     With a ``motor``, each answer also sets the wave rod spinning at a speed to match the surf.
+    With a ``button``, speech is ignored until it is pressed; the press asks "Which spot?" and
+    the next thing said is the question, no wake phrase needed.
     """
-    if wake:
+    if button:
+        button.on_press = lambda: speak("Which spot?")
+        out("Press the button, then say a surf spot.")
+    elif wake:
         out(f'Listening. Ask "what are the waves in rockaway?" or say "{wake}" and a spot name.')
     else:
         out("Listening. Say the name of a surf spot.")
@@ -541,7 +548,10 @@ def listen(
         text = " ".join(
             word for word in text.split() if word != "[unk]"
         )  # drop unknown-word markers
-        if wake:
+        if button:
+            if not text.strip() or not button.take():
+                continue  # nobody pressed the button for this
+        elif wake:
             heard_wake, text = _strip_wake(text, wake)
             if heard_wake:
                 awake = True
