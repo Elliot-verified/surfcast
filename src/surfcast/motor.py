@@ -71,16 +71,53 @@ class SerialMotor:
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind(("", tcp_port))
         server.listen(1)
-        self.log(f"motor: waiting for 'surfcast bridge' to connect on port {tcp_port}...")
-        conn, peer = server.accept()
-        self.log(f"motor: bridge connected from {peer[0]}")
+        self._sockets = [server]
+        self.log(f"motor: waiting for the rod (bridge or Wi-Fi board) on port {tcp_port}...")
+        return self._accept()
+
+    def _accept(self, timeout: float | None = None) -> int:
+        """Wait for the rod to connect; -1 if nobody turned up within ``timeout`` seconds."""
+        server = self._sockets[-1]
+        server.settimeout(timeout)
+        try:
+            conn, peer = server.accept()
+        except TimeoutError:
+            return -1
+        self.log(f"motor: rod connected from {peer[0]}")
         conn.setblocking(False)
         self._sockets = [conn, server]
+        self._buffer = b""
         return conn.fileno()
 
+    def _lost(self, why: str) -> None:
+        """The TCP peer went away: drop it; the next send waits briefly for it to come back."""
+        self.log(f"motor: rod link lost ({why}); it can reconnect any time")
+        self._sockets[0].close()
+        self._sockets = self._sockets[1:]
+        self.fd = -1
+
+    @property
+    def _networked(self) -> bool:
+        return bool(self._sockets)
+
     def send(self, command: str, wait: float = 2.0) -> list[str]:
-        """Send one command line and return the reply lines seen within ``wait`` seconds."""
-        os.write(self.fd, (command.strip() + "\n").encode())
+        """Send one command line and return the reply lines seen within ``wait`` seconds.
+
+        Over TCP a vanished rod never blocks the caller for more than a few seconds: the
+        command is skipped with a log line and the link is retried on the next send.
+        """
+        if self.fd < 0 and self._networked:
+            self.fd = self._accept(timeout=5)
+            if self.fd < 0:
+                self.log(f"motor: rod not connected; skipped {command!r}")
+                return []
+        try:
+            os.write(self.fd, (command.strip() + "\n").encode())
+        except OSError as exc:
+            if not self._networked:
+                raise
+            self._lost(exc.strerror or str(exc))
+            return []
         self.log(f"motor> {command}")
         replies: list[str] = []
         deadline = time.monotonic() + wait
@@ -91,9 +128,18 @@ class SerialMotor:
                     break
                 continue
             try:
-                self._buffer += os.read(self.fd, 4096)
+                data = os.read(self.fd, 4096)
             except BlockingIOError:
                 continue
+            except OSError as exc:
+                if not self._networked:
+                    raise
+                self._lost(exc.strerror or str(exc))
+                break
+            if data == b"" and self._networked:
+                self._lost("peer closed")
+                break
+            self._buffer += data
             while b"\n" in self._buffer:
                 line, self._buffer = self._buffer.split(b"\n", 1)
                 text = line.decode(errors="replace").strip()

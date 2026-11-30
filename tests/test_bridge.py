@@ -46,8 +46,8 @@ def test_tcp_motor_talks_through_a_connected_bridge():
         rod.close()
     thread.join(timeout=5)
     assert seen == ["4", "c", "s"]
-    assert any("waiting for 'surfcast bridge'" in line for line in logs)
-    assert any("bridge connected" in line for line in logs)
+    assert any("waiting for the rod" in line for line in logs)
+    assert any("rod connected" in line for line in logs)
 
 
 def test_bridge_pumps_bytes_both_ways(sketch):
@@ -116,3 +116,56 @@ def test_bridge_notices_the_serial_port_going_away(sketch_pty):
     server.close()
     assert result["rc"] == 1
     assert any("went away" in line for line in logs)
+
+
+def test_tcp_motor_survives_a_board_that_drops_and_reconnects():
+    """A rebooting Wi-Fi board comes back without restarting surfcast, and while it is away
+    a send gives up quickly instead of hanging the voice loop."""
+    port = free_port()
+    logs: list[str] = []
+
+    def board(answers: int):
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.settimeout(5)
+            for _ in range(answers):
+                data = sock.recv(64)
+                if not data:
+                    return
+                cmd = data.decode().strip()
+                reply = "stopped" if cmd == "s" else f"rpm = {float(cmd):.2f}"
+                sock.sendall((reply + "\r\n").encode())
+
+    first = threading.Thread(target=board, args=(1,), daemon=True)
+    first.start()
+    rod = motor.SerialMotor(f"tcp:{port}", log=logs.append)
+    try:
+        assert rod.send("5") == ["rpm = 5.00"]
+        first.join(timeout=5)  # the board "reboots": its socket is gone
+        assert rod.send("s") == []  # noticed, not hung
+        assert any("rod link lost" in line for line in logs)
+        second = threading.Thread(target=board, args=(1,), daemon=True)
+        second.start()
+        assert rod.send("s") == ["stopped"]  # the new connection is picked up
+        second.join(timeout=5)
+    finally:
+        rod.close()
+    assert logs.count("motor: rod connected from 127.0.0.1") == 2
+
+
+def test_tcp_motor_skips_commands_while_the_board_is_away(monkeypatch):
+    port = free_port()
+    logs: list[str] = []
+
+    def board():
+        with socket.create_connection(("127.0.0.1", port), timeout=5):
+            pass  # connects and leaves straight away
+
+    threading.Thread(target=board, daemon=True).start()
+    rod = motor.SerialMotor(f"tcp:{port}", log=logs.append)
+    monkeypatch.setattr(rod, "_accept", lambda timeout=None: -1)  # nobody comes back
+    try:
+        assert rod.send("c") == []
+        assert rod.send("s") == []
+    finally:
+        rod.close()
+    assert any("skipped 's'" in line for line in logs)

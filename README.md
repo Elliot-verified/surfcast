@@ -113,14 +113,26 @@ surfcast motor /dev/ttyUSB0 --period 8          # bench test: spin as if the wav
 surfcast motor /dev/ttyUSB0 10 f r s            # raw sketch commands: 10 rpm, forward, reverse, stop
 ```
 
-If the ESP32 is plugged into a different machine (say, a laptop with the only
-cable that fits), bridge it over the network: surfcast waits for the bridge,
-then everything else is the same.
+With `--motor tcp:5555` surfcast waits for the rod to connect over the
+network instead of opening a serial port. Two things can connect:
 
-```bash
-surfcast listen --button 23 --motor tcp:5555                  # on the Pi
-surfcast bridge /dev/cu.usbserial-0001 10.56.130.14:5555      # on the laptop with the ESP32
-```
+- `surfcast bridge` on whatever machine the ESP32 is plugged into (say, a
+  laptop with the only cable that fits):
+
+  ```bash
+  surfcast listen --button 23 --motor tcp:5555                  # on the Pi
+  surfcast bridge /dev/cu.usbserial-0001 10.56.130.14:5555      # on the laptop with the ESP32
+  ```
+
+- the ESP32 itself over Wi-Fi, running
+  [`hardware/wave_motor_wifi/wave_motor_wifi.ino`](hardware/wave_motor_wifi/wave_motor_wifi.ino).
+  Fill in the Wi-Fi name and password at the top, upload once over USB, and
+  from then on the board only needs power: it finds the Pi by name
+  (`raspberrypi.local`), connects to port 5555, reconnects by itself, and stops
+  the rod if the Pi goes away.
+
+Both sketches take the same one-line commands, so surfcast does not care
+which one is on the board.
 
 The scripted commands below are still there for exact control and
 machine-readable output:
