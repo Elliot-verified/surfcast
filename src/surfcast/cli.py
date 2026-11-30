@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from surfcast import __version__
+from surfcast import __version__, motor
 from surfcast.client import ForecastError, SurfForecastClient
 from surfcast.format import render_csv, render_json, render_table
 from surfcast.models import Spot
@@ -57,11 +57,27 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Piper voice name or .onnx path (default en_US-lessac-medium; needs piper-tts)",
     )
+    ls.add_argument(
+        "--motor",
+        metavar="PORT",
+        help="serial port of the wave-rod ESP32, e.g. /dev/ttyUSB0; spins it to match the surf",
+    )
     ls.add_argument("--once", action="store_true", help="exit after the first forecast")
     ls.add_argument("--days", type=int, default=3, help="forecast days, 1-16 (default 3)")
     ls.add_argument("--audio", help="transcribe this audio file instead of the microphone")
     ls.add_argument("--model", help="Vosk model directory (default: auto-download small en-us)")
     ls.add_argument("--free-speech", action="store_true", help="do not constrain recogniser")
+
+    mt = sub.add_parser("motor", help="drive the wave rod directly (bench test, no forecast)")
+    mt.add_argument("port", help="serial port of the ESP32, e.g. /dev/ttyUSB0")
+    mt.add_argument(
+        "commands",
+        nargs="*",
+        help="sketch commands in order: a number sets rpm (1-15), f/r one turn, c run, s stop",
+    )
+    mt.add_argument(
+        "--height", type=float, help="spin as if the waves were this many feet (sets rpm, runs)"
+    )
 
     sub.add_parser("spots", help="list built-in spots")
     return parser
@@ -125,13 +141,41 @@ def listen_command(args: argparse.Namespace, client: SurfForecastClient) -> int:
     speak = voice.make_speaker(
         args.speaker, enabled=not args.no_speak, voice=args.voice or voice.DEFAULT_VOICE
     )
+    rod = motor.open_motor(args.motor)
     try:
         return voice.listen(
-            transcriber, chunks, client, wake=wake, days=args.days, once=args.once, speak=speak
+            transcriber,
+            chunks,
+            client,
+            wake=wake,
+            days=args.days,
+            once=args.once,
+            speak=speak,
+            motor=rod,
         )
     except KeyboardInterrupt:
         print()
         return 0
+    finally:
+        if rod:
+            rod.stop()
+            rod.close()
+
+
+def motor_command(args: argparse.Namespace) -> int:
+    rod = motor.open_motor(args.port)
+    if rod is None:
+        return 1
+    try:
+        for command in args.commands:
+            if not rod.send(command):
+                print(f"motor: no reply to {command!r}", file=sys.stderr)
+        if args.height is not None:
+            print(f"{args.height:g} ft waves -> {motor.rpm_for(args.height)} rpm")
+            rod.show(args.height)
+    finally:
+        rod.close()
+    return 0
 
 
 def main(argv: list[str] | None = None, client: SurfForecastClient | None = None) -> int:
@@ -144,6 +188,9 @@ def main(argv: list[str] | None = None, client: SurfForecastClient | None = None
 
     if args.command == "listen":
         return listen_command(args, client or SurfForecastClient())
+
+    if args.command == "motor":
+        return motor_command(args)
 
     if args.command == "spots":
         width = max(len(slug) for slug in SPOTS)

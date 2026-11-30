@@ -29,6 +29,7 @@ from typing import Any, Protocol
 from surfcast.client import ForecastError, SurfForecastClient
 from surfcast.format import render_table
 from surfcast.models import Forecast, ForecastHour
+from surfcast.motor import Motor
 from surfcast.spots import ALIASES, SPOTS, _normalize, find_spot
 
 SAMPLE_RATE = 16000
@@ -412,6 +413,19 @@ def day_words(day: date, today: date | None = None) -> str:
     return day.strftime("on %A")
 
 
+def day_hours(hours: list[ForecastHour], day_offset: int = 0) -> list[ForecastHour]:
+    """The hours of the day ``day_offset`` days in (clamped to the last forecast day)."""
+    days = sorted({h.time.date() for h in hours})
+    day = days[min(day_offset, len(days) - 1)]
+    return [h for h in hours if h.time.date() == day]
+
+
+def wave_height(hours: list[ForecastHour], day_offset: int = 0) -> float | None:
+    """The biggest wave of that day in feet, or None when the forecast has no wave data."""
+    waves = [h.wave_height_ft for h in day_hours(hours, day_offset) if h.wave_height_ft is not None]
+    return max(waves) if waves else None
+
+
 def summarize(
     forecast: Forecast,
     hours: list[ForecastHour] | None = None,
@@ -423,9 +437,8 @@ def summarize(
     hours = forecast.daylight() if hours is None else hours
     if not hours:
         return f"Sorry, I don't have any forecast hours for {forecast.spot.name}."
-    days = sorted({h.time.date() for h in hours})
-    day = days[min(day_offset, len(days) - 1)]
-    chosen = [h for h in hours if h.time.date() == day]
+    chosen = day_hours(hours, day_offset)
+    day = chosen[0].time.date()
     waves = [h.wave_height_ft for h in chosen if h.wave_height_ft is not None]
     swell = [h for h in chosen if h.swell_height_ft is not None]
     wind = [h for h in chosen if h.wind_speed_kts is not None]
@@ -509,10 +522,14 @@ def listen(
     days: int = 3,
     once: bool = False,
     speak: Speaker = lambda text: None,
+    motor: Motor | None = None,
     out: Callable[[str], None] = print,
     err: Callable[[str], None] = lambda text: print(text, file=sys.stderr),
 ) -> int:
-    """Answer spoken questions until the audio ends, the user says quit, or --once fires."""
+    """Answer spoken questions until the audio ends, the user says quit, or --once fires.
+
+    With a ``motor``, each answer also sets the wave rod spinning at a speed to match the surf.
+    """
     if wake:
         out(f'Listening. Ask "what are the waves in rockaway?" or say "{wake}" and a spot name.')
     else:
@@ -535,6 +552,8 @@ def listen(
                 continue
         if _normalize(text) in QUIT_WORDS:
             speak("Catch you later.")
+            if motor:
+                motor.stop()
             return 0
 
         try:
@@ -553,6 +572,8 @@ def listen(
         report = summarize(forecast, hours, day_offset=day_offset(text))
         out(report)
         speak(report)
+        if motor and hours:
+            motor.show(wave_height(hours, day_offset(text)))
         if once:
             return 0
         awake = wake is None

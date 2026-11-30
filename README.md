@@ -89,6 +89,18 @@ surfcast listen --audio clip.wav                         # transcribe a recordin
 Without `piper-tts` installed, surfcast falls back to `espeak-ng` if present.
 Say "quit" to stop.
 
+### Kinetic wave rod
+
+Plug an ESP32 running the wave-motor sketch into USB and surfcast spins the
+rod to match the surf after each answer: flat seas crawl at 1 rpm, 8 ft and up
+run flat out at 15 rpm. No extra packages are needed.
+
+```bash
+surfcast listen --motor /dev/ttyUSB0            # answer questions and spin the rod to match
+surfcast motor /dev/ttyUSB0 --height 4          # bench test: spin as if the waves were 4 ft
+surfcast motor /dev/ttyUSB0 10 f r s            # raw sketch commands: 10 rpm, forward, reverse, stop
+```
+
 The scripted commands below are still there for exact control and
 machine-readable output:
 
