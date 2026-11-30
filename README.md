@@ -112,6 +112,15 @@ surfcast motor /dev/ttyUSB0 --height 4          # bench test: spin as if the wav
 surfcast motor /dev/ttyUSB0 10 f r s            # raw sketch commands: 10 rpm, forward, reverse, stop
 ```
 
+If the ESP32 is plugged into a different machine (say, a laptop with the only
+cable that fits), bridge it over the network: surfcast waits for the bridge,
+then everything else is the same.
+
+```bash
+surfcast listen --button 23 --motor tcp:5555                  # on the Pi
+surfcast bridge /dev/cu.usbserial-0001 10.56.130.14:5555      # on the laptop with the ESP32
+```
+
 The scripted commands below are still there for exact control and
 machine-readable output:
 

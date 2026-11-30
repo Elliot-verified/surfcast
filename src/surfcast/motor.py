@@ -3,12 +3,16 @@
 The ESP32 runs the bench-test sketch, which reads one-line commands over USB serial at
 115200 baud: a number sets the speed in rpm (1 to 15), ``c`` runs continuously, ``s`` stops.
 Only the standard library is used, so this works on the Pi without pyserial.
+
+The port can also be ``tcp:5555``: then surfcast waits for ``surfcast bridge`` on another
+machine (the one the ESP32 is actually plugged into) to connect, and talks through that.
 """
 
 from __future__ import annotations
 
 import os
 import select
+import socket
 import sys
 import termios
 import time
@@ -33,22 +37,44 @@ def rpm_for(height_ft: float | None) -> int:
     return max(MIN_RPM, min(MAX_RPM, round(MIN_RPM + fraction * (MAX_RPM - MIN_RPM))))
 
 
+def open_serial(port: str) -> int:
+    """Open a serial port raw at 115200 without resetting the board (no DTR/RTS toggling)."""
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    attrs = termios.tcgetattr(fd)
+    attrs[0] = attrs[1] = attrs[3] = 0  # raw input/output, no echo
+    attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL  # 8N1, no flow control
+    attrs[4] = attrs[5] = termios.B115200
+    attrs[6][termios.VMIN] = 0
+    attrs[6][termios.VTIME] = 0
+    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    time.sleep(0.2)
+    return fd
+
+
 class SerialMotor:
-    """Talk to the sketch over a serial port without resetting the board (no DTR/RTS toggling)."""
+    """Talk to the sketch over a serial port, or over a TCP link from ``surfcast bridge``."""
 
     def __init__(self, port: str = DEFAULT_PORT, *, log: Callable[[str], None] = print) -> None:
         self.port = port
         self.log = log
-        self.fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        attrs = termios.tcgetattr(self.fd)
-        attrs[0] = attrs[1] = attrs[3] = 0  # raw input/output, no echo
-        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL  # 8N1, no flow control
-        attrs[4] = attrs[5] = termios.B115200
-        attrs[6][termios.VMIN] = 0
-        attrs[6][termios.VTIME] = 0
-        termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
-        time.sleep(0.2)
+        self._sockets: list[socket.socket] = []
+        if port.startswith("tcp:"):
+            self.fd = self._accept_bridge(int(port[4:]))
+        else:
+            self.fd = open_serial(port)
         self._buffer = b""
+
+    def _accept_bridge(self, tcp_port: int) -> int:
+        server = socket.socket()
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("", tcp_port))
+        server.listen(1)
+        self.log(f"motor: waiting for 'surfcast bridge' to connect on port {tcp_port}...")
+        conn, peer = server.accept()
+        self.log(f"motor: bridge connected from {peer[0]}")
+        conn.setblocking(False)
+        self._sockets = [conn, server]
+        return conn.fileno()
 
     def send(self, command: str, wait: float = 2.0) -> list[str]:
         """Send one command line and return the reply lines seen within ``wait`` seconds."""
@@ -82,9 +108,13 @@ class SerialMotor:
         self.send("s")
 
     def close(self) -> None:
-        if self.fd >= 0:
+        if self._sockets:
+            for sock in self._sockets:
+                sock.close()
+            self._sockets = []
+        elif self.fd >= 0:
             os.close(self.fd)
-            self.fd = -1
+        self.fd = -1
 
 
 def open_motor(

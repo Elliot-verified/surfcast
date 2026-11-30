@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import threading
-
-import pytest
-
 from surfcast import motor, voice
 from surfcast.cli import main
 
@@ -21,38 +16,6 @@ def test_rpm_scales_from_crawl_to_flat_out():
     heights = [0.5, 1, 2, 3, 5, 6, 8]
     rpms = [motor.rpm_for(h) for h in heights]
     assert rpms == sorted(rpms), "bigger waves never spin slower"
-
-
-@pytest.fixture
-def sketch():
-    """A pretend ESP32 on the other end of a pseudo-terminal, answering like the sketch."""
-    master, slave = os.openpty()
-    log: list[str] = []
-    stop = threading.Event()
-
-    def respond():
-        buf = b""
-        while not stop.is_set():
-            try:
-                buf += os.read(master, 64)
-            except OSError:
-                break
-            while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                cmd = line.decode().strip()
-                log.append(cmd)
-                replies = {"c": "running; send s to stop", "s": "stopped", "f": "forward done"}
-                reply = replies.get(cmd)
-                if reply is None:
-                    reply = f"rpm = {float(cmd):.2f}"
-                os.write(master, (reply + "\r\n").encode())
-
-    thread = threading.Thread(target=respond, daemon=True)
-    thread.start()
-    yield os.ttyname(slave), log
-    stop.set()
-    os.close(slave)
-    os.close(master)
 
 
 def test_serial_motor_sets_speed_then_runs(sketch):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from surfcast import __version__, button, motor
+from surfcast import __version__, bridge, button, motor
 from surfcast.client import ForecastError, SurfForecastClient
 from surfcast.format import render_csv, render_json, render_table
 from surfcast.models import Spot
@@ -60,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument(
         "--motor",
         metavar="PORT",
-        help="serial port of the wave-rod ESP32, e.g. /dev/ttyUSB0; spins it to match the surf",
+        help="wave-rod ESP32: a serial port like /dev/ttyUSB0, or tcp:5555 to await a bridge",
     )
     ls.add_argument(
         "--button",
@@ -74,8 +74,14 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--model", help="Vosk model directory (default: auto-download small en-us)")
     ls.add_argument("--free-speech", action="store_true", help="do not constrain recogniser")
 
+    br = sub.add_parser(
+        "bridge", help="forward a local ESP32 serial port to a 'listen --motor tcp:PORT' elsewhere"
+    )
+    br.add_argument("port", help="serial port of the ESP32 on this machine")
+    br.add_argument("target", help="HOST:PORT of the machine running surfcast listen")
+
     mt = sub.add_parser("motor", help="drive the wave rod directly (bench test, no forecast)")
-    mt.add_argument("port", help="serial port of the ESP32, e.g. /dev/ttyUSB0")
+    mt.add_argument("port", help="serial port of the ESP32, e.g. /dev/ttyUSB0, or tcp:5555")
     mt.add_argument(
         "commands",
         nargs="*",
@@ -207,6 +213,13 @@ def main(argv: list[str] | None = None, client: SurfForecastClient | None = None
 
     if args.command == "motor":
         return motor_command(args)
+
+    if args.command == "bridge":
+        host, _, tcp_port = args.target.rpartition(":")
+        if not host or not tcp_port.isdigit():
+            print("error: target must look like HOST:PORT, e.g. 10.0.0.5:5555", file=sys.stderr)
+            return 2
+        return bridge.run(args.port, host, int(tcp_port))
 
     if args.command == "spots":
         width = max(len(slug) for slug in SPOTS)
