@@ -18,6 +18,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.request
 import wave
 import zipfile
@@ -56,6 +58,66 @@ QUIT_WORDS = {"quit", "stop", "exit", "goodbye", "bye"}
 Chunks = Iterable[bytes]
 Speaker = Callable[[str], None]
 Player = Callable[[bytes, int], None]  # (16-bit mono PCM, sample rate)
+
+
+class MicGate:
+    """Silence the microphone stream while we are talking, so we don't answer ourselves.
+
+    Each chunk's recording time is worked out from its position in the stream (16 kHz mono
+    16-bit is 32 000 bytes a second), so this works whether the speaking happened in the main
+    thread while chunks queued up in the pipe, or in another thread while they streamed by.
+    """
+
+    SETTLE = 0.4  # seconds of extra silence after we stop talking (room echo, Vosk latency)
+
+    def __init__(
+        self,
+        chunks: Chunks,
+        *,
+        bytes_per_second: int = SAMPLE_RATE * 2,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.chunks = chunks
+        self.bytes_per_second = bytes_per_second
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._muted: list[tuple[float, float]] = []
+        self.silenced = 0
+
+    def mute(self, start: float, end: float) -> None:
+        with self._lock:
+            self._muted.append((start, end + self.SETTLE))
+
+    def _is_muted(self, at: float) -> bool:
+        with self._lock:
+            self._muted = [(a, b) for a, b in self._muted if b > at]
+            return any(a <= at for a, _ in self._muted)
+
+    def guard(self, speak: Speaker) -> Speaker:
+        """Wrap a speaker so everything it says is muted on the way back in."""
+
+        def guarded(text: str) -> None:
+            started = self.clock()
+            try:
+                speak(text)
+            finally:
+                self.mute(started, self.clock())
+
+        return guarded
+
+    def __iter__(self) -> Iterator[bytes]:
+        started: float | None = None
+        position = 0
+        for chunk in self.chunks:
+            if started is None:
+                started = self.clock()
+            recorded_at = started + position / self.bytes_per_second
+            position += len(chunk)
+            if self._is_muted(recorded_at):
+                self.silenced += 1
+                yield b"\x00" * len(chunk)
+            else:
+                yield chunk
 
 
 class Transcriber(Protocol):
@@ -534,6 +596,8 @@ def listen(
     With a ``button``, speech is ignored until it is pressed; the press asks "Which spot?" and
     the next thing said is the question, no wake phrase needed.
     """
+    gate = MicGate(chunks)
+    speak = gate.guard(speak)
     if button:
         button.on_press = lambda: speak("Which spot?")
         out("Press the button, then say a surf spot.")
@@ -543,7 +607,7 @@ def listen(
         out("Listening. Say the name of a surf spot.")
     awake = wake is None
 
-    for text in transcriber.transcribe(chunks):
+    for text in transcriber.transcribe(gate):
         out(f"Heard: {text}")
         text = " ".join(
             word for word in text.split() if word != "[unk]"

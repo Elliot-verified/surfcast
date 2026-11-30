@@ -365,3 +365,40 @@ def test_listen_cli_wires_options(monkeypatch, capsys, client):
         main(["listen", "--once", "--no-speak", "--no-wake", "--free-speech"], client=client) == 0
     )
     assert captured["grammar"] is None
+
+
+def test_mic_gate_silences_what_we_said_but_not_the_reply():
+    now = [100.0]
+    chunk = b"\x01" * 3200  # 0.1 s at 32 000 bytes/s
+    gate = voice.MicGate([chunk] * 30, bytes_per_second=32000, clock=lambda: now[0])
+    gate.SETTLE = 0.15
+
+    spoken: list[str] = []
+
+    def slow_speak(text: str) -> None:
+        spoken.append(text)
+        now[0] += 0.5  # talking takes half a second
+
+    speak = gate.guard(slow_speak)
+    it = iter(gate)
+    assert next(it) == chunk  # stream starts at t=100.0
+    speak("Which spot?")  # mutes 100.0 .. 100.5 + settle 0.15 = 100.65
+    assert spoken == ["Which spot?"]
+    out = [next(it) for _ in range(9)]  # chunks recorded 100.1 .. 100.9
+    assert out[:6] == [b"\x00" * 3200] * 6  # 100.1 .. 100.6 are silenced
+    assert out[6:] == [chunk] * 3  # 100.7 onwards is the person answering
+    assert gate.silenced == 6
+
+
+def test_listen_feeds_the_transcriber_through_a_mic_gate(client):
+    """Whatever surfcast says must come back as silence, not as the next question."""
+    seen = {}
+
+    class Rec:
+        def transcribe(self, chunks):
+            seen["chunks"] = chunks
+            yield "rockaway beach"
+
+    rc = voice.listen(Rec(), iter([b""]), client, wake=None, once=True, out=lambda t: None)
+    assert rc == 0
+    assert isinstance(seen["chunks"], voice.MicGate)
