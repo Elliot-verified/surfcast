@@ -137,7 +137,10 @@ network instead of opening a serial port. Two things can connect:
   Fill in the Wi-Fi name and password at the top, upload once over USB, and
   from then on the board only needs power: it finds the Pi by name
   (`raspberrypi.local`), connects to port 5555, reconnects by itself, and stops
-  the rod if the Pi goes away.
+  the rod if the Pi goes away. To check which boards are on the network and
+  reaching the Pi, run `python3 hardware/check_rods.py` on the laptop (it pings
+  the hotspot, then listens on the Pi for 15 s and reports every board that
+  connects).
 
 Both sketches take the same one-line commands, so surfcast does not care
 which one is on the board.
