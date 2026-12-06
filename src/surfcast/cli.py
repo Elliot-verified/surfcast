@@ -25,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--motor",
         metavar="PORT",
         default=None,
-        help="wave-rod ESP32 for ask mode: a serial port like /dev/ttyUSB0, or tcp:5555",
+        help="wave-rod ESP32 for ask mode: usb (find it), a port like /dev/ttyUSB0, or tcp:5555",
     )
     parser.add_argument(
         "--default-spot",
@@ -62,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--motor",
         metavar="PORT",
         default=argparse.SUPPRESS,
-        help="spin the wave rod at the spot's wave period (serial port or tcp:5555)",
+        help="spin the wave rod at the spot's wave period (usb, a serial port, or tcp:5555)",
     )
     ask.add_argument(
         "--default-spot",
@@ -93,7 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument(
         "--motor",
         metavar="PORT",
-        help="wave-rod ESP32: a serial port like /dev/ttyUSB0, or tcp:5555 to await a bridge",
+        help="wave-rod ESP32: usb (find it), a port like /dev/ttyUSB0, or tcp:5555 for a bridge",
     )
     ls.add_argument(
         "--button",
@@ -125,11 +125,11 @@ def build_parser() -> argparse.ArgumentParser:
     br = sub.add_parser(
         "bridge", help="forward a local ESP32 serial port to a 'listen --motor tcp:PORT' elsewhere"
     )
-    br.add_argument("port", help="serial port of the ESP32 on this machine")
+    br.add_argument("port", help="serial port of the ESP32 on this machine, or usb to find it")
     br.add_argument("target", help="HOST:PORT of the machine running surfcast listen")
 
     mt = sub.add_parser("motor", help="drive the wave rod directly (bench test, no forecast)")
-    mt.add_argument("port", help="serial port of the ESP32, e.g. /dev/ttyUSB0, or tcp:5555")
+    mt.add_argument("port", help="usb (find the ESP32), a port like /dev/ttyUSB0, or tcp:5555")
     mt.add_argument(
         "commands",
         nargs="*",

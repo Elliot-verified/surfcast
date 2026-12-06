@@ -124,3 +124,53 @@ def test_ask_mode_spins_the_rod_and_stops_it_on_exit(sketch, capsys, client):
 def test_ask_mode_without_a_rod_is_unchanged(capsys, client):
     assert main(["ask", "malibu"], client=client) == 0
     assert "Wave rod" not in capsys.readouterr().out
+
+
+def test_usb_alias_picks_the_plugged_in_board(tmp_path, monkeypatch):
+    patterns = (str(tmp_path / "ttyACM*"), str(tmp_path / "ttyUSB*"))
+    assert motor.find_usb_port(patterns) is None
+    (tmp_path / "ttyUSB0").touch()
+    assert motor.find_usb_port(patterns) == str(tmp_path / "ttyUSB0")
+    (tmp_path / "ttyACM0").touch()  # a native-USB board is the more likely rod: it wins
+    assert motor.find_usb_port(patterns) == str(tmp_path / "ttyACM0")
+    assert motor.usb_ports(patterns) == [str(tmp_path / "ttyACM0"), str(tmp_path / "ttyUSB0")]
+
+    monkeypatch.setattr(motor, "USB_PATTERNS", patterns)
+    assert motor.resolve_port("usb") == str(tmp_path / "ttyACM0")
+    assert motor.resolve_port("USB") == str(tmp_path / "ttyACM0")
+    assert motor.resolve_port("/dev/ttyUSB7") == "/dev/ttyUSB7"  # explicit ports are untouched
+    assert motor.resolve_port("tcp:5555") == "tcp:5555"
+
+
+def test_usb_alias_opens_the_sketch_it_finds(sketch, monkeypatch):
+    port, log = sketch
+    monkeypatch.setattr(motor, "USB_PATTERNS", (port,))
+    seen: list[str] = []
+    rod = motor.open_motor("usb", log=seen.append)
+    assert isinstance(rod, motor.SerialMotor) and rod.port == port
+    try:
+        rod.show(10)
+    finally:
+        rod.close()
+    assert log == ["6", "c"]
+    assert seen[0] == f"motor: using {port}"
+
+
+def test_usb_alias_without_a_board_runs_without_the_rod(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(motor, "USB_PATTERNS", (str(tmp_path / "ttyACM*"), str(tmp_path / "x*")))
+    logs: list[str] = []
+    assert motor.open_motor("usb", log=logs.append) is None
+    assert logs == [
+        f"motor: no ESP32 on USB (looked for {tmp_path}/ttyACM*, {tmp_path}/x* and the macOS "
+        "names); running without the rod"
+    ]
+    assert main(["motor", "usb", "s"]) == 1
+    assert "no ESP32 on USB" in capsys.readouterr().err
+
+
+def test_motor_cli_accepts_usb(sketch, monkeypatch, capsys):
+    port, log = sketch
+    monkeypatch.setattr(motor, "USB_PATTERNS", (port,))
+    assert main(["motor", "usb", "--period", "10"]) == 0
+    assert log == ["6", "c"]
+    assert f"motor: using {port}" in capsys.readouterr().err

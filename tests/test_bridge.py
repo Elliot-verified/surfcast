@@ -176,3 +176,35 @@ def test_tcp_motor_survives_a_board_that_drops_and_reconnects():
         rod.close()
     assert seen == ["5", "s"]
     assert sum("rod connected from" in line for line in logs) == 2
+
+
+def test_bridge_finds_the_board_with_usb(sketch, monkeypatch, tmp_path):
+    serial_port, log = sketch
+    monkeypatch.setattr(motor, "USB_PATTERNS", (str(tmp_path / "none*"), serial_port))
+    tcp_port = free_port()
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", tcp_port))
+    server.listen(1)
+    logs: list[str] = []
+    result: dict[str, int] = {}
+
+    def run_bridge():
+        result["rc"] = bridge.run("usb", "127.0.0.1", tcp_port, log=logs.append, once=True)
+
+    thread = threading.Thread(target=run_bridge, daemon=True)
+    thread.start()
+    conn, _ = server.accept()
+    conn.settimeout(5)
+    conn.sendall(b"9\n")
+    assert conn.recv(64).strip() == b"rpm = 9.00"
+    conn.close()
+    server.close()
+    thread.join(timeout=5)
+    assert result["rc"] == 0 and log == ["9"]
+    assert f"bridge: {serial_port} open" in logs
+
+    nothing: list[str] = []
+    monkeypatch.setattr(motor, "USB_PATTERNS", (str(tmp_path / "none*"),))
+    assert bridge.run("usb", "127.0.0.1", 1, log=nothing.append, once=True) == 1
+    assert any("no ESP32 on USB" in line for line in nothing)

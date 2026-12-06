@@ -97,7 +97,7 @@ spot?" and the next thing said is the question.
 
 ```bash
 pip install "surfcast[button]"                  # gpiozero + lgpio (Raspberry Pi only)
-surfcast listen --button 17 --motor /dev/ttyUSB0 # BCM pin 17 (header pin 11) to GND
+surfcast listen --button 17 --motor usb          # BCM pin 17 (header pin 11) to GND
 ```
 
 Add `--default-spot rockaway` and a name it doesn't know, or eight seconds
@@ -109,14 +109,31 @@ and period on an Adafruit Mini PiTFT after each answer (`pip install
 
 ### Kinetic wave rod
 
-Plug an ESP32 running the wave-motor sketch into USB and surfcast turns the
-rod once per wave after each answer: a 10 s swell is 6 rpm, a 5 s chop is
-12 rpm, within the sketch's 1 to 15 rpm. No extra packages are needed.
+The simplest build needs no soldering at all: an ESP32 plugged into the Pi
+over its USB-C socket, running
+[`hardware/wave_motor_usb/wave_motor_usb.ino`](hardware/wave_motor_usb/wave_motor_usb.ino).
+That one cable carries both the power and the commands. The 28BYJ-48 (the
+5 V one that comes with a ULN2003 board) runs off the ESP32's 5V/VIN pin, so
+every connection is a Dupont jumper:
+
+| ULN2003 | ESP32 |
+|---------|-------|
+| IN1, IN2, IN3, IN4 | GPIO 16, 17, 18, 19 |
+| + | 5V / VIN |
+| - | GND |
+
+Upload the sketch once from the Arduino IDE, plug the board into the Pi, and
+surfcast turns the rod once per wave after each answer: a 10 s swell is 6 rpm,
+a 5 s chop is 12 rpm, within the sketch's 1 to 15 rpm. `--motor usb` finds the
+board wherever it shows up (`/dev/ttyUSB0` for a classic ESP32 dev kit,
+`/dev/ttyACM0` for an ESP32-S3/C3 with a native USB port, the `/dev/cu.*`
+names on a Mac); a path works too. No extra packages are needed. If the Pi
+goes quiet for ten minutes the board stops the rod by itself.
 
 ```bash
-surfcast --motor /dev/ttyUSB0                   # ask for a beach, show the forecast, spin the rod
-surfcast listen --motor /dev/ttyUSB0            # the same by voice
-surfcast motor /dev/ttyUSB0 --period 8          # bench test: spin as if the wave period were 8 s
+surfcast --motor usb                            # ask for a beach, show the forecast, spin the rod
+surfcast listen --motor usb                     # the same by voice
+surfcast motor usb --period 8                   # bench test: spin as if the wave period were 8 s
 surfcast motor /dev/ttyUSB0 10 f r s            # raw sketch commands: 10 rpm, forward, reverse, stop
 ```
 
@@ -128,14 +145,15 @@ network instead of opening a serial port. Two things can connect:
 
   ```bash
   surfcast listen --button 23 --motor tcp:5555                  # on the Pi
-  surfcast bridge /dev/cu.usbserial-0001 10.56.130.14:5555      # on the laptop with the ESP32
+  surfcast bridge usb 10.56.130.14:5555                         # on the laptop with the ESP32
   ```
 
 - the ESP32 itself over Wi-Fi (as many boards as you like: every one that
   connects gets the same commands, so several rods move together), running
   [`hardware/wave_motor_wifi/wave_motor_wifi.ino`](hardware/wave_motor_wifi/wave_motor_wifi.ino).
-  Fill in the Wi-Fi name and password at the top, upload once over USB, and
-  from then on the board only needs power: it finds the Pi by name
+  This one drives the 12 V motor from its own supply, so it involves some
+  soldering. Fill in the Wi-Fi name and password at the top, upload once over
+  USB, and from then on the board only needs power: it finds the Pi by name
   (`raspberrypi.local`), connects to port 5555, reconnects by itself, and stops
   the rod if the Pi goes away.
 

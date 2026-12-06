@@ -1,15 +1,19 @@
 """Drive the kinetic wave rod: turn a surf forecast into a motor speed on the ESP32.
 
-The ESP32 runs the bench-test sketch, which reads one-line commands over USB serial at
-115200 baud: a number sets the speed in rpm (1 to 15), ``c`` runs continuously, ``s`` stops.
-Only the standard library is used, so this works on the Pi without pyserial.
+The ESP32 runs the USB sketch (``hardware/wave_motor_usb``), which reads one-line commands
+over USB serial at 115200 baud: a number sets the speed in rpm (1 to 15), ``c`` runs
+continuously, ``s`` stops. Only the standard library is used, so this works on the Pi
+without pyserial.
 
-The port can also be ``tcp:5555``: then surfcast waits for ``surfcast bridge`` on another
-machine (the one the ESP32 is actually plugged into) to connect, and talks through that.
+The port can be a device path, or ``usb`` to take whichever USB serial device is plugged in
+(``/dev/ttyUSB0`` for a classic ESP32, ``/dev/ttyACM0`` for one with a native USB-C port).
+It can also be ``tcp:5555``: then surfcast waits for ``surfcast bridge`` on another machine
+(the one the ESP32 is actually plugged into), or for a Wi-Fi board, to connect.
 """
 
 from __future__ import annotations
 
+import glob
 import os
 import select
 import socket
@@ -22,6 +26,16 @@ from typing import Protocol
 
 DEFAULT_PORT = "/dev/ttyUSB0"
 MIN_RPM, MAX_RPM = 1, 15
+USB_ALIASES = {"usb", "auto"}
+# Where a USB-C ESP32 turns up, in the order we try them: Linux (the Pi) first, then macOS.
+USB_PATTERNS = (
+    "/dev/ttyACM*",  # ESP32-S3/C3 native USB
+    "/dev/ttyUSB*",  # classic ESP32 dev kit (CP2102 / CH340 behind the USB-C socket)
+    "/dev/cu.usbmodem*",
+    "/dev/cu.usbserial*",
+    "/dev/cu.wchusbserial*",
+    "/dev/cu.SLAB_USBtoUART*",
+)
 
 
 class Motor(Protocol):
@@ -38,6 +52,34 @@ def rpm_for(period_s: float | None) -> int:
     if period_s is None or period_s <= 0:
         return MIN_RPM
     return max(MIN_RPM, min(MAX_RPM, round(60.0 / period_s)))
+
+
+def usb_ports(patterns: tuple[str, ...] | None = None) -> list[str]:
+    """Every USB serial device present right now, most likely ESP32 first."""
+    found: list[str] = []
+    for pattern in USB_PATTERNS if patterns is None else patterns:
+        found.extend(sorted(glob.glob(pattern)))
+    return found
+
+
+def find_usb_port(patterns: tuple[str, ...] | None = None) -> str | None:
+    """The USB-C ESP32's serial port, or None when nothing is plugged in."""
+    ports = usb_ports(patterns)
+    return ports[0] if ports else None
+
+
+def resolve_port(port: str, patterns: tuple[str, ...] | None = None) -> str:
+    """Turn ``usb`` into the device that is plugged in; any other port is returned as is."""
+    if port.lower() not in USB_ALIASES:
+        return port
+    if patterns is None:
+        patterns = USB_PATTERNS
+    found = find_usb_port(patterns)
+    if found is None:
+        raise FileNotFoundError(
+            "no ESP32 on USB (looked for " + ", ".join(patterns[:2]) + " and the macOS names)"
+        )
+    return found
 
 
 def open_serial(port: str) -> int:
@@ -58,9 +100,11 @@ class SerialMotor:
     """Talk to the sketch over a USB serial port (no DTR/RTS toggling, so no reset)."""
 
     def __init__(self, port: str = DEFAULT_PORT, *, log: Callable[[str], None] = print) -> None:
-        self.port = port
+        self.port = resolve_port(port)
         self.log = log
-        self.fd = open_serial(port)
+        if self.port != port:
+            log(f"motor: using {self.port}")
+        self.fd = open_serial(self.port)
         self._buffer = b""
 
     def send(self, command: str, wait: float = 2.0) -> list[str]:
@@ -210,6 +254,12 @@ def open_motor(
         if port.startswith("tcp:"):
             return NetMotor(int(port[4:]), log=log)
         return SerialMotor(port, log=log)
+    except FileNotFoundError as exc:
+        if port.lower() in USB_ALIASES:
+            log(f"motor: {exc}; running without the rod")
+            return None
+        log(f"motor: cannot open {port} ({exc.strerror or exc}); running without the rod")
+        return None
     except OSError as exc:
         log(f"motor: cannot open {port} ({exc.strerror or exc}); running without the rod")
         return None

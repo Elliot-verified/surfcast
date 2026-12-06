@@ -14,7 +14,7 @@ import sys
 import time
 from collections.abc import Callable
 
-from surfcast.motor import open_serial
+from surfcast.motor import open_serial, resolve_port
 
 
 class SerialLost(OSError):
@@ -69,14 +69,15 @@ def run(
         while True:
             if serial_fd < 0:
                 try:
-                    serial_fd = open_serial(port)
+                    device = resolve_port(port)  # "usb" -> whatever is plugged in right now
+                    serial_fd = open_serial(device)
                 except OSError as exc:
                     log(f"bridge: cannot open {port} ({exc.strerror or exc}); waiting for it")
                     if once:
                         return 1
                     time.sleep(retry)
                     continue
-                log(f"bridge: {port} open")
+                log(f"bridge: {device} open")
             try:
                 sock = socket.create_connection((host, tcp_port), timeout=5)
             except OSError as exc:
