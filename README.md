@@ -138,10 +138,36 @@ SURFCAST_PUBLISH_SECRET=$(cat ~/.config/surfcast/publish_secret) \
   --publish https://kinetic-surf-report.vercel.app/api/status
 ```
 
-The site itself is the `site/` folder: a static page and one Vercel
-function, `api/status.js`, that stores the latest answer in Vercel Blob.
-Deploy it with `vercel deploy --prod` from that folder; it needs the
-`DEMO_SECRET` environment variable and a connected Blob store.
+The site itself is the `site/` folder: a static page and two Vercel
+functions, `api/status.js` (the latest answer) and `api/control.js` (the
+start/stop mailbox), both keeping their data in Vercel Blob. Deploy it with
+`vercel deploy --prod` from that folder; it needs the `DEMO_SECRET`
+environment variable and a connected Blob store.
+
+### Starting and stopping from the site
+
+The page has Start and Stop buttons (they ask for the demo secret once and
+remember it in the browser). The Pi cannot be reached from the internet, so
+`surfcast remote` on the Pi polls the site every few seconds and does what
+the buttons asked: it launches `surfcast listen` with the arguments given
+after `--`, interrupts it on Stop (so the rods stop and the page gets a
+"finished" note), runs the optional `--before` / `--after` commands around
+it, and reports back whether the demo is running so the page can show
+"Pi: online" and the current state.
+
+```bash
+SURFCAST_PUBLISH_SECRET=$(cat ~/.config/surfcast/publish_secret) \
+  surfcast remote https://kinetic-surf-report.vercel.app/api/control \
+  --before "sudo -n systemctl stop piscreen" --after "sudo -n systemctl start piscreen" \
+  -- --button 23 --motor tcp:5555 --default-spot rockaway --screen --web 8000 \
+     --publish https://kinetic-surf-report.vercel.app/api/status \
+     --mic plughw:2,0 --speaker plughw:3,0
+```
+
+On the Pi this runs as the `surfcast-remote` systemd service (unit in
+`hardware/surfcast-remote.service`), so the buttons work from boot. While
+it runs, start the demo from the page rather than by hand, or the two will
+fight over the button pins and the rod port.
 
 ### Kinetic wave rod
 

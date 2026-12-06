@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
-from surfcast import __version__, bridge, button, motor, screen, voice, web
+from surfcast import __version__, bridge, button, motor, remote, screen, voice, web
 from surfcast.client import ForecastError, SurfForecastClient
 from surfcast.format import render_csv, render_json, render_table
 from surfcast.models import Spot
@@ -164,6 +165,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     br.add_argument("port", help="serial port of the ESP32 on this machine")
     br.add_argument("target", help="HOST:PORT of the machine running surfcast listen")
+
+    rm = sub.add_parser(
+        "remote", help="start and stop the demo from the public site's control buttons"
+    )
+    rm.add_argument("control_url", help="the site's control API, e.g. https://.../api/control")
+    rm.add_argument("--before", metavar="CMD", help="shell command to run before each start")
+    rm.add_argument("--after", metavar="CMD", help="shell command to run after each stop")
+    rm.add_argument("--poll", type=float, default=3.0, help="seconds between checks (default 3)")
+    rm.epilog = (
+        "Put the arguments for `surfcast listen` after a double dash: remote URL -- --button 23 ..."
+    )
 
     mt = sub.add_parser("motor", help="drive the wave rod directly (bench test, no forecast)")
     mt.add_argument("port", help="serial port of the ESP32, e.g. /dev/ttyUSB0, or tcp:5555")
@@ -324,6 +336,7 @@ def motor_command(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None, client: SurfForecastClient | None = None) -> int:
+    argv, listen_args = remote.split_listen_args(sys.argv[1:] if argv is None else list(argv))
     args = build_parser().parse_args(argv)
 
     if args.command is None or args.command == "ask":
@@ -352,6 +365,20 @@ def main(argv: list[str] | None = None, client: SurfForecastClient | None = None
 
     if args.command == "motor":
         return motor_command(args)
+
+    if args.command == "remote":
+        secret = os.environ.get(web.SECRET_ENV)
+        if not secret:
+            print(f"error: set {web.SECRET_ENV} to the site's demo secret", file=sys.stderr)
+            return 2
+        return remote.Remote(
+            args.control_url,
+            secret,
+            listen_args,
+            before=args.before,
+            after=args.after,
+            poll=args.poll,
+        ).run()
 
     if args.command == "bridge":
         host, _, tcp_port = args.target.rpartition(":")

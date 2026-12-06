@@ -1,0 +1,27 @@
+# Start and stop the Kinetic Surf Report demo from the public site.
+# Install on the Pi:
+#   sudo cp hardware/surfcast-remote.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now surfcast-remote
+# Needs /home/pi/.config/surfcast/remote.env with SURFCAST_PUBLISH_SECRET=<the site's demo secret>.
+[Unit]
+Description=Kinetic Surf Report: start/stop the demo from the public site
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/surfcast
+EnvironmentFile=/home/pi/.config/surfcast/remote.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/pi/surfcast/.venv/bin/surfcast remote https://kinetic-surf-report.vercel.app/api/control \
+  --before "sudo -n systemctl stop piscreen" --after "sudo -n systemctl start piscreen" \
+  -- --button 23 --motor tcp:5555 --default-spot rockaway --screen --web 8000 \
+     --publish https://kinetic-surf-report.vercel.app/api/status \
+     --mic plughw:2,0 --speaker plughw:3,0
+KillSignal=SIGINT
+TimeoutStopSec=30
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

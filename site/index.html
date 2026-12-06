@@ -37,6 +37,28 @@
   #updated { color: #5a6b80; font-size: clamp(12px, 1.6vw, 18px); margin-top: 5vh; }
   .hidden { display: none; }
   .stale #report { opacity: 0.35; }
+
+  #controls {
+    position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px;
+    background: #0b1a2c; border-top: 1px solid #16294a;
+    display: flex; gap: 12px; justify-content: center; align-items: center; flex-wrap: wrap;
+    font-size: 15px; color: #9fb3c8;
+  }
+  #controls input {
+    background: #06111f; color: #f3f6fa; border: 1px solid #2a3f63; border-radius: 6px;
+    padding: 7px 10px; font-size: 15px; width: 13em;
+  }
+  #controls button {
+    border: 0; border-radius: 6px; padding: 8px 16px; font-size: 15px; font-weight: 600;
+    cursor: pointer; color: #06111f; background: #b9f26d;
+  }
+  #controls button.stop { background: #ffc864; }
+  #controls button:disabled { opacity: 0.4; cursor: default; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+         background: #5a6b80; margin-right: 6px; vertical-align: middle; }
+  .dot.on { background: #b9f26d; }
+  .dot.busy { background: #ffc864; }
+  #control-note { min-width: 10em; }
 </style>
 </head>
 <body>
@@ -54,9 +76,18 @@
   </section>
   <div id="updated"></div>
 </main>
+<footer id="controls">
+  <span><span class="dot" id="pi-dot"></span><span id="pi-state">Pi: checking...</span></span>
+  <input id="secret" type="password" placeholder="demo secret" autocomplete="off">
+  <button id="start">Start demo</button>
+  <button id="stop" class="stop">Stop demo</button>
+  <span id="control-note"></span>
+</footer>
 <script>
   var OFFLINE_AFTER_MS = 10 * 60 * 1000;
+  var PI_SEEN_WITHIN_MS = 3 * 60 * 1000;
   function text(id, value) { document.getElementById(id).textContent = value; }
+
   function fill(s) {
     var report = document.getElementById("report");
     var age = s.published ? Date.now() - Date.parse(s.published) : Infinity;
@@ -81,12 +112,48 @@
       text("updated", when ? "updated " + when : "");
     }
   }
+
+  function showControl(c) {
+    var seen = c.seen_at ? Date.now() - Date.parse(c.seen_at) : Infinity;
+    var online = seen < PI_SEEN_WITHIN_MS;
+    var dot = document.getElementById("pi-dot");
+    var pending = online && ((c.want === "running") !== Boolean(c.running));
+    dot.className = "dot " + (!online ? "" : pending ? "busy" : c.running ? "on" : "");
+    var state = !online ? "Pi: offline"
+      : pending ? (c.want === "running" ? "Pi: starting the demo..." : "Pi: stopping the demo...")
+      : c.running ? "Pi: demo running" : "Pi: demo stopped";
+    text("pi-state", state);
+    document.getElementById("start").disabled = !online || c.want === "running";
+    document.getElementById("stop").disabled = !online || c.want === "stopped";
+  }
+
   function poll() {
     fetch("/api/status", {cache: "no-store"})
-      .then(function (r) { return r.json(); })
-      .then(fill)
-      .catch(function () {});
+      .then(function (r) { return r.json(); }).then(fill).catch(function () {});
+    fetch("/api/control", {cache: "no-store"})
+      .then(function (r) { return r.json(); }).then(showControl).catch(function () {});
   }
+
+  function ask(want) {
+    var secret = document.getElementById("secret").value.trim();
+    if (!secret) { text("control-note", "Enter the demo secret first."); return; }
+    localStorage.setItem("demo-secret", secret);
+    text("control-note", "Sending...");
+    fetch("/api/control", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + secret},
+      body: JSON.stringify({want: want}),
+    }).then(function (r) {
+      if (r.status === 401) { text("control-note", "Wrong secret."); return; }
+      if (!r.ok) { text("control-note", "The site answered " + r.status + "."); return; }
+      text("control-note", want === "running" ? "Asked the Pi to start." : "Asked the Pi to stop.");
+      return r.json().then(showControl);
+    }).catch(function () { text("control-note", "Could not reach the site."); });
+  }
+
+  document.getElementById("secret").value = localStorage.getItem("demo-secret") || "";
+  document.getElementById("start").onclick = function () { ask("running"); };
+  document.getElementById("stop").onclick = function () { ask("stopped"); };
   poll();
   setInterval(poll, 3000);
 </script>
