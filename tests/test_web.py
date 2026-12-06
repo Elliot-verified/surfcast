@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import socket
+import threading
+import time
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -131,3 +134,95 @@ def test_ask_mode_puts_the_answer_on_the_page(monkeypatch, client):
     assert opened == [8000]
     assert pitft.shown[0][0] == "Malibu (Surfrider)" and pitft.closed
     assert state["spot"] == "Malibu" and state["height_ft"] is not None
+
+
+@pytest.fixture
+def site():
+    """A stand-in for the public site's API: records every POST it gets."""
+    posts: list[tuple[str, dict]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            posts.append((self.headers.get("Authorization", ""), json.loads(body)))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/api/status", posts
+    server.shutdown()
+    server.server_close()
+
+
+def wait_for(posts, count, timeout=5):
+    deadline = time.monotonic() + timeout
+    while len(posts) < count and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return len(posts) >= count
+
+
+def test_publisher_posts_each_answer_with_the_secret(site):
+    url, posts = site
+    logs: list[str] = []
+    pub = web.Publisher(url, "hush", log=logs.append)
+    pub.message("Press the button, then say a surf spot.")
+    pub.show("Rockaway Beach, NY", 3.9, 5.1)
+    assert wait_for(posts, 2)
+    assert posts[0][0] == "Bearer hush" and posts[0][1]["message"].startswith("Press the button")
+    assert posts[1][1]["spot"] == "Rockaway Beach" and posts[1][1]["rpm"] == 12
+    pub.close()
+    assert wait_for(posts, 3)
+    assert posts[2][1]["message"] == web.FINISHED and posts[2][1]["spot"] == "Rockaway Beach"
+    assert logs == []
+
+
+def test_publisher_logs_a_failure_and_carries_on():
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        port = taken.getsockname()[1]
+    logs: list[str] = []
+    pub = web.Publisher(f"http://127.0.0.1:{port}/api/status", "hush", log=logs.append, timeout=1)
+    pub.show("Malibu", 2.0, 10.0)
+    pub.close()  # waits for its own post
+    deadline = time.monotonic() + 5
+    while not logs and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert logs and "not published" in logs[0]
+
+
+def test_open_publish_needs_a_url_and_a_secret(monkeypatch):
+    logs: list[str] = []
+    monkeypatch.delenv(web.SECRET_ENV, raising=False)
+    assert web.open_publish(None, log=logs.append) is None
+    assert logs == []
+    assert web.open_publish("http://example.test/api/status", log=logs.append) is None
+    assert web.SECRET_ENV in logs[0]
+    monkeypatch.setenv(web.SECRET_ENV, "hush")
+    pub = web.open_publish("http://example.test/api/status", log=logs.append)
+    assert isinstance(pub, web.Publisher) and "example.test" in logs[1]
+
+
+def test_listen_publishes_the_answer(monkeypatch, client, site):
+    url, posts = site
+    monkeypatch.setenv(web.SECRET_ENV, "hush")
+
+    class Rec:
+        def transcribe(self, chunks):
+            yield "rockaway beach"
+
+    pub = web.open_publish(url, log=lambda text: None)
+    from surfcast import voice
+
+    assert (
+        voice.listen(
+            Rec(), iter([b""]), client, wake=None, once=True, screen=pub, out=lambda t: None
+        )
+        == 0
+    )
+    pub.close()
+    assert wait_for(posts, 2)
+    assert posts[0][1]["spot"] == "Rockaway Beach" and posts[-1][1]["message"] == web.FINISHED

@@ -122,6 +122,27 @@ surfcast listen --button 23 --motor tcp:5555 --screen --web 8000   # Pi screen a
 surfcast ask --web 8000                                            # ask mode, page only
 ```
 
+The same page also lives on the public internet at
+<https://kinetic-surf-report.vercel.app/>, for people who are not on the
+Pi's network. The Pi cannot be reached from outside, so it pushes instead:
+`--publish https://kinetic-surf-report.vercel.app/api/status` posts each
+answer to the site, which keeps only the latest one. The secret the site
+expects goes in the `SURFCAST_PUBLISH_SECRET` environment variable (on the
+Pi it is in `~/.config/surfcast/publish_secret`). A post that fails is
+logged and skipped, so no internet on the Pi never stalls the demo. After
+ten minutes without a new answer the page says the demo is not running.
+
+```bash
+SURFCAST_PUBLISH_SECRET=$(cat ~/.config/surfcast/publish_secret) \
+  surfcast listen --button 23 --motor tcp:5555 --screen --web 8000 \
+  --publish https://kinetic-surf-report.vercel.app/api/status
+```
+
+The site itself is the `site/` folder: a static page and one Vercel
+function, `api/status.js`, that stores the latest answer in Vercel Blob.
+Deploy it with `vercel deploy --prod` from that folder; it needs the
+`DEMO_SECRET` environment variable and a connected Blob store.
+
 ### Kinetic wave rod
 
 Plug an ESP32 running the wave-motor sketch into USB and surfcast turns the

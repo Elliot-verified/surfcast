@@ -10,3 +10,5 @@ venv/
 .coverage
 htmlcov/
 .env
+.vercel/
+site/node_modules/

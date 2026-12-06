@@ -43,6 +43,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="serve a live page (spot, size, period, rod speed) on this port, e.g. 8000",
     )
+    parser.add_argument(
+        "--publish",
+        metavar="URL",
+        default=None,
+        help=f"post each answer to the public site's API (secret from ${web.SECRET_ENV})",
+    )
     sub = parser.add_subparsers(dest="command")
 
     fc = sub.add_parser("forecast", help="fetch a forecast for a spot")
@@ -90,6 +96,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="serve a live page (spot, size, period, rod speed) on this port, e.g. 8000",
     )
+    ask.add_argument(
+        "--publish",
+        metavar="URL",
+        default=argparse.SUPPRESS,
+        help=f"post each answer to the public site's API (secret from ${web.SECRET_ENV})",
+    )
 
     ls = sub.add_parser(
         "listen", help="voice mode: ask about a spot, hear the surf report (needs [voice])"
@@ -135,6 +147,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         metavar="PORT",
         help="serve a live page (spot, size, period, rod speed) on this port, e.g. 8000",
+    )
+    ls.add_argument(
+        "--publish",
+        metavar="URL",
+        help=f"post each answer to the public site's API (secret from ${web.SECRET_ENV})",
     )
     ls.add_argument("--once", action="store_true", help="exit after the first forecast")
     ls.add_argument("--days", type=int, default=3, help="forecast days, 1-16 (default 3)")
@@ -259,7 +276,9 @@ def listen_command(args: argparse.Namespace, client: SurfForecastClient) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 1
     rod = motor.open_motor(args.motor)
-    display = screen.combine(screen.open_screen(args.screen), web.open_web(args.web))
+    display = screen.combine(
+        screen.open_screen(args.screen), web.open_web(args.web), web.open_publish(args.publish)
+    )
     try:
         return voice.listen(
             transcriber,
@@ -314,6 +333,7 @@ def main(argv: list[str] | None = None, client: SurfForecastClient | None = None
         display = screen.combine(
             screen.open_screen(getattr(args, "screen", False)),
             web.open_web(getattr(args, "web", None)),
+            web.open_publish(getattr(args, "publish", None)),
         )
         try:
             return ask(args, client or SurfForecastClient(), rod, display)

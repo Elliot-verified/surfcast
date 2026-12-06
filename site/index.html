@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kinetic Surf Report</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: #06111f; color: #f3f6fa;
+    font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    text-align: center;
+  }
+  main { padding: 4vh 6vw; max-width: 90vw; }
+  header { color: #5a6b80; font-size: clamp(13px, 1.8vw, 20px); letter-spacing: 0.18em;
+           text-transform: uppercase; margin-bottom: 3vh; }
+  #message {
+    color: #9fb3c8; font-size: clamp(18px, 3vw, 32px); min-height: 1.4em; margin-bottom: 2vh;
+  }
+  #spot {
+    font-size: clamp(32px, 7vw, 96px); font-weight: 700; letter-spacing: -0.02em;
+    margin: 0 0 1vh;
+  }
+  #height {
+    font-size: clamp(72px, 22vw, 260px); font-weight: 800; line-height: 1; color: #5ec8ff;
+    margin: 0;
+  }
+  .label {
+    color: #9fb3c8; font-size: clamp(16px, 2.5vw, 28px); text-transform: uppercase;
+    letter-spacing: 0.12em;
+  }
+  .row { display: flex; gap: 6vw; justify-content: center; margin-top: 4vh; flex-wrap: wrap; }
+  .stat { font-size: clamp(28px, 5vw, 64px); font-weight: 600; }
+  .stat.period { color: #ffc864; }
+  .stat.rod { color: #b9f26d; }
+  #updated { color: #5a6b80; font-size: clamp(12px, 1.6vw, 18px); margin-top: 5vh; }
+  .hidden { display: none; }
+  .stale #report { opacity: 0.35; }
+</style>
+</head>
+<body>
+<main>
+  <header>Kinetic Surf Report</header>
+  <div id="message"></div>
+  <section id="report" class="hidden">
+    <h1 id="spot"></h1>
+    <p id="height"></p>
+    <div class="label">wave height today</div>
+    <div class="row">
+      <div><div class="stat period" id="period"></div><div class="label">wave period</div></div>
+      <div><div class="stat rod" id="rod"></div><div class="label">wave rod</div></div>
+    </div>
+  </section>
+  <div id="updated"></div>
+</main>
+<script>
+  var OFFLINE_AFTER_MS = 10 * 60 * 1000;
+  function text(id, value) { document.getElementById(id).textContent = value; }
+  function fill(s) {
+    var report = document.getElementById("report");
+    var age = s.published ? Date.now() - Date.parse(s.published) : Infinity;
+    var stale = age > OFFLINE_AFTER_MS;
+    document.body.classList.toggle("stale", stale);
+    if (s.spot) {
+      report.classList.remove("hidden");
+      text("spot", s.spot);
+      text("height", s.height_ft == null ? "--" : s.height_ft.toFixed(1) + " ft");
+      text("period", s.period_s == null ? "--" : Math.round(s.period_s) + " s");
+      text("rod", s.rpm == null ? "--" : s.rpm + " rpm");
+      document.title = s.spot + " - Kinetic Surf Report";
+    } else {
+      report.classList.add("hidden");
+    }
+    var when = s.published ? new Date(s.published).toLocaleString() : null;
+    if (stale) {
+      text("message", "The demo is not running right now.");
+      text("updated", when ? "last report " + when : "");
+    } else {
+      text("message", s.message || "");
+      text("updated", when ? "updated " + when : "");
+    }
+  }
+  function poll() {
+    fetch("/api/status", {cache: "no-store"})
+      .then(function (r) { return r.json(); })
+      .then(fill)
+      .catch(function () {});
+  }
+  poll();
+  setInterval(poll, 3000);
+</script>
+</body>
+</html>
