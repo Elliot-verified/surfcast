@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import socket
 import threading
+import time
 
 from surfcast import bridge, motor
 from surfcast.cli import main
@@ -176,3 +177,35 @@ def test_tcp_motor_survives_a_board_that_drops_and_reconnects():
         rod.close()
     assert seen == ["5", "s"]
     assert sum("rod connected from" in line for line in logs) == 2
+
+
+def test_tcp_motor_waits_for_the_first_board_before_sending():
+    """A forecast fired right after start-up is not lost while the Wi-Fi board is still
+    between reconnect attempts: the first send waits for a board instead of skipping."""
+    port = free_port()
+    logs: list[str] = []
+    seen: list[str] = []
+    rod = motor.NetMotor(port, log=logs.append, connect_timeout=5)
+    try:
+        threading.Timer(0.5, fake_board, args=(port, 2, seen)).start()
+        assert rod.send("13") == ["rpm = 13.00"]
+        assert rod.send("s") == ["stopped"]
+    finally:
+        rod.close()
+    assert seen == ["13", "s"]
+    assert any("waiting up to 5 s" in line for line in logs)
+    assert not any("skipped" in line for line in logs)
+
+
+def test_tcp_motor_stop_without_a_board_does_not_wait():
+    """Quitting before any rod connected must not hang on the start-up wait."""
+    port = free_port()
+    logs: list[str] = []
+    rod = motor.NetMotor(port, log=logs.append, connect_timeout=5)
+    try:
+        started = time.monotonic()
+        rod.stop()
+        assert time.monotonic() - started < 1
+    finally:
+        rod.close()
+    assert any("skipped 's'" in line for line in logs)

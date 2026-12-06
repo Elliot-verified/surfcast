@@ -121,7 +121,10 @@ surfcast motor /dev/ttyUSB0 10 f r s            # raw sketch commands: 10 rpm, f
 ```
 
 With `--motor tcp:5555` surfcast waits for the rod to connect over the
-network instead of opening a serial port. Two things can connect:
+network instead of opening a serial port. The first command gives a rod up
+to eight seconds to show up (a Wi-Fi board retries every three), so a
+forecast asked for right after start-up still reaches it. Two things can
+connect:
 
 - `surfcast bridge` on whatever machine the ESP32 is plugged into (say, a
   laptop with the only cable that fits):

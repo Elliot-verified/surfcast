@@ -107,9 +107,13 @@ class NetMotor:
     goes to all of them, and a board that drops off is forgotten until it reconnects.
     """
 
-    def __init__(self, tcp_port: int, *, log: Callable[[str], None] = print) -> None:
+    def __init__(
+        self, tcp_port: int, *, log: Callable[[str], None] = print, connect_timeout: float = 8.0
+    ) -> None:
         self.log = log
+        self.connect_timeout = connect_timeout
         self.boards: dict[socket.socket, str] = {}
+        self._seen_a_board = False
         self._lock = threading.Lock()
         self._buffers: dict[socket.socket, bytes] = {}
         self._server = socket.socket()
@@ -130,6 +134,7 @@ class NetMotor:
             with self._lock:
                 self.boards[conn] = peer[0]
                 self._buffers[conn] = b""
+                self._seen_a_board = True
             self.log(f"motor: rod connected from {peer[0]} ({len(self.boards)} connected)")
 
     def wait_for_board(self, timeout: float | None = None) -> bool:
@@ -146,8 +151,20 @@ class NetMotor:
         conn.close()
         self.log(f"motor: rod at {peer} went away ({why}); {len(self.boards)} connected")
 
-    def send(self, command: str, wait: float = 2.0) -> list[str]:
-        """Send one command line to every rod; return the reply lines seen within ``wait`` s."""
+    def send(self, command: str, wait: float = 2.0, connect_wait: float | None = None) -> list[str]:
+        """Send one command line to every rod; return the reply lines seen within ``wait`` s.
+
+        Until the first rod has shown up, a send waits up to ``connect_wait`` seconds (default:
+        the ``connect_timeout`` given at construction) for one, so a forecast fired right after
+        start-up is not lost while a Wi-Fi board is still between its reconnect attempts. Once
+        a rod has been seen, a send with none connected is skipped at once, so a board that
+        drops mid-demo never stalls the voice loop.
+        """
+        if not self.boards and not self._seen_a_board:
+            timeout = self.connect_timeout if connect_wait is None else connect_wait
+            if timeout > 0:
+                self.log(f"motor: no rod yet; waiting up to {timeout:g} s before {command!r}")
+                self.wait_for_board(timeout)
         with self._lock:
             if not self.boards:
                 self.log(f"motor: no rod connected; skipped {command!r}")
@@ -189,7 +206,7 @@ class NetMotor:
         self.send("c")
 
     def stop(self) -> None:
-        self.send("s")
+        self.send("s", connect_wait=0)  # quitting without a rod must not stall
 
     def close(self) -> None:
         with self._lock:
