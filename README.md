@@ -107,6 +107,21 @@ and period on an Adafruit Mini PiTFT after each answer (`pip install
 "surfcast[screen]"`). Both also work in text mode: `surfcast --screen
 --default-spot rockaway` answers for Rockaway when you just press Enter.
 
+### Live page
+
+`--web 8000` serves one page from whatever machine runs surfcast. Open
+`http://<that machine>:8000/` on anything sharing its network (a phone on
+the same hotspot, a laptop, a TV browser) and it shows the spot the demo
+last answered, the day's wave height and period, and the speed the wave
+rods are turning at, refreshed within two seconds of each answer. Before
+the first answer it shows what the demo is waiting for. The same data is
+at `/status.json` if you want to build something else on it.
+
+```bash
+surfcast listen --button 23 --motor tcp:5555 --screen --web 8000   # Pi screen and web page together
+surfcast ask --web 8000                                            # ask mode, page only
+```
+
 ### Kinetic wave rod
 
 Plug an ESP32 running the wave-motor sketch into USB and surfcast turns the

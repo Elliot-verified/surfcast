@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from surfcast import __version__, bridge, button, motor, screen, voice
+from surfcast import __version__, bridge, button, motor, screen, voice, web
 from surfcast.client import ForecastError, SurfForecastClient
 from surfcast.format import render_csv, render_json, render_table
 from surfcast.models import Spot
@@ -35,6 +35,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--screen", action="store_true", help="show spot, size and period on the Pi's screen"
+    )
+    parser.add_argument(
+        "--web",
+        type=int,
+        metavar="PORT",
+        default=None,
+        help="serve a live page (spot, size, period, rod speed) on this port, e.g. 8000",
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -76,6 +83,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="show spot, size and period on the Pi's screen",
     )
+    ask.add_argument(
+        "--web",
+        type=int,
+        metavar="PORT",
+        default=argparse.SUPPRESS,
+        help="serve a live page (spot, size, period, rod speed) on this port, e.g. 8000",
+    )
 
     ls = sub.add_parser(
         "listen", help="voice mode: ask about a spot, hear the surf report (needs [voice])"
@@ -115,6 +129,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ls.add_argument(
         "--screen", action="store_true", help="show spot, size and period on the Pi's screen"
+    )
+    ls.add_argument(
+        "--web",
+        type=int,
+        metavar="PORT",
+        help="serve a live page (spot, size, period, rod speed) on this port, e.g. 8000",
     )
     ls.add_argument("--once", action="store_true", help="exit after the first forecast")
     ls.add_argument("--days", type=int, default=3, help="forecast days, 1-16 (default 3)")
@@ -239,7 +259,7 @@ def listen_command(args: argparse.Namespace, client: SurfForecastClient) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 1
     rod = motor.open_motor(args.motor)
-    display = screen.open_screen(args.screen)
+    display = screen.combine(screen.open_screen(args.screen), web.open_web(args.web))
     try:
         return voice.listen(
             transcriber,
@@ -291,7 +311,10 @@ def main(argv: list[str] | None = None, client: SurfForecastClient | None = None
         if args.command is None:
             args.place, args.days, args.all_hours = [], 3, False
         rod = motor.open_motor(args.motor)
-        display = screen.open_screen(getattr(args, "screen", False))
+        display = screen.combine(
+            screen.open_screen(getattr(args, "screen", False)),
+            web.open_web(getattr(args, "web", None)),
+        )
         try:
             return ask(args, client or SurfForecastClient(), rod, display)
         except KeyboardInterrupt:

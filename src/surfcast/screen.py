@@ -95,6 +95,35 @@ class MiniPiTFT:
         self._backlight.value = False
 
 
+class MultiScreen:
+    """Several screens driven as one: the Pi's display and the live web page, say."""
+
+    def __init__(self, *screens: Screen) -> None:
+        self.screens = list(screens)
+
+    def show(self, name: str, height_ft: float | None, period_s: float | None) -> None:
+        for each in self.screens:
+            each.show(name, height_ft, period_s)
+
+    def message(self, text: str) -> None:
+        for each in self.screens:
+            each.message(text)
+
+    def close(self) -> None:
+        for each in self.screens:
+            each.close()
+
+
+def combine(*screens: Screen | None) -> Screen | None:
+    """Whatever screens are present, as one (or None when there are none)."""
+    present = [each for each in screens if each is not None]
+    if not present:
+        return None
+    if len(present) == 1:
+        return present[0]
+    return MultiScreen(*present)
+
+
 def open_screen(
     enabled: bool,
     log: Callable[[str], None] = lambda text: print(text, file=sys.stderr),
