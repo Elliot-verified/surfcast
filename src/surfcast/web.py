@@ -10,14 +10,10 @@ on the Pi as it is.
 from __future__ import annotations
 
 import json
-import os
-import queue
 import socket
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -27,8 +23,7 @@ from surfcast.screen import lines_for
 
 DEFAULT_PORT = 8000
 WAITING = "Waiting for the first forecast..."
-SECRET_ENV = "SURFCAST_PUBLISH_SECRET"
-FINISHED = "The demo has finished for now."
+SECRET_ENV = "SURFCAST_PUBLISH_SECRET"  # the demo secret the public site's buttons send
 
 PAGE = """<!doctype html>
 <html lang="en">
@@ -178,7 +173,7 @@ class StatusPage:
 
 
 def status_for(name: str, height_ft: float | None, period_s: float | None) -> dict[str, Any]:
-    """The fields the page shows for one answer (shared by the local page and the publisher)."""
+    """The fields the page shows for one answer (what the live page shows)."""
     return {
         "spot": lines_for(name, height_ft, period_s)[0],
         "spot_full": name,
@@ -188,92 +183,6 @@ def status_for(name: str, height_ft: float | None, period_s: float | None) -> di
         "message": "",
         "updated": time.strftime("%H:%M:%S"),
     }
-
-
-class Publisher:
-    """A ``Screen`` that posts each answer to the public site (``--publish URL``).
-
-    Posts run on a background thread so a slow or absent internet connection never holds
-    up the voice loop; a failed post is logged and forgotten (the next answer tries again).
-    """
-
-    def __init__(
-        self,
-        url: str,
-        secret: str,
-        *,
-        log: Callable[[str], None] = print,
-        timeout: float = 5.0,
-    ) -> None:
-        self.url, self._secret, self.log, self.timeout = url, secret, log, timeout
-        self._last: dict[str, Any] = {"spot": None, "message": WAITING}
-        self._queue: queue.Queue[dict[str, Any]] = queue.Queue()  # one worker keeps posts in order
-        threading.Thread(target=self._drain, daemon=True).start()
-
-    def _drain(self) -> None:
-        while True:
-            state = self._queue.get()
-            try:
-                self._post(state)
-            finally:
-                self._queue.task_done()
-
-    def _post(self, state: dict[str, Any]) -> None:
-        request = urllib.request.Request(
-            self.url,
-            data=json.dumps(state).encode(),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._secret}",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout):
-                pass
-        except urllib.error.HTTPError as exc:
-            self.log(f"publish: {self.url} answered {exc.code}; this answer was not published")
-        except (urllib.error.URLError, OSError) as exc:
-            reason = getattr(exc, "reason", None) or exc
-            self.log(
-                f"publish: could not reach {self.url} ({reason}); this answer was not published"
-            )
-
-    def _send(self, state: dict[str, Any], *, wait: bool = False) -> None:
-        self._queue.put(state)
-        if wait:
-            deadline = time.monotonic() + self.timeout + 1
-            while self._queue.unfinished_tasks and time.monotonic() < deadline:
-                time.sleep(0.02)
-
-    def show(self, name: str, height_ft: float | None, period_s: float | None) -> None:
-        self._last = status_for(name, height_ft, period_s)
-        self._send(self._last)
-
-    def message(self, text: str) -> None:
-        self._last = {**self._last, "message": text, "updated": time.strftime("%H:%M:%S")}
-        self._send(self._last)
-
-    def close(self) -> None:
-        self._send(
-            {**self._last, "message": FINISHED, "updated": time.strftime("%H:%M:%S")}, wait=True
-        )
-
-
-def open_publish(
-    url: str | None,
-    secret: str | None = None,
-    log: Callable[[str], None] = lambda text: print(text, file=sys.stderr),
-) -> Publisher | None:
-    """A publisher for ``url``, or None (with a reason logged) when it cannot work."""
-    if not url:
-        return None
-    secret = secret or os.environ.get(SECRET_ENV)
-    if not secret:
-        log(f"publish: set {SECRET_ENV} to the site's demo secret; running without publishing")
-        return None
-    log(f"publish: each answer goes to {url}")
-    return Publisher(url, secret, log=log)
 
 
 def lan_ip() -> str:

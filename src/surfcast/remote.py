@@ -1,11 +1,17 @@
-"""Start and stop the demo from the public site.
+"""Start and stop the demo from the public site, with the site talking to the Pi directly.
 
-The Pi cannot be reached from the internet, so ``surfcast remote`` polls the site's control
-mailbox (``/api/control``) every few seconds. When the page asks for the demo to run it
-launches ``surfcast listen`` with the arguments given after ``--``; when the page asks for it
-to stop it interrupts that process (which stops the rods and posts a "finished" note) and
-runs the optional ``--after`` command. It reports back what is running, on every change and
-as a heartbeat, so the page can show whether the Pi is online.
+``surfcast remote`` is a small HTTP API on the Pi (exposed to the internet by Tailscale Funnel,
+or reachable on the hotspot). The public page polls it and presses its buttons against it:
+
+    GET  /control              {"running": bool, "want": "running"|"stopped", "since": ...}
+    POST /control {"want": "running"|"stopped"}   needs "Authorization: Bearer <demo secret>"
+    GET  /status.json          what the demo last answered (proxied from the running demo's
+                               own page, or the last answer with a "stopped" note)
+
+Start launches ``surfcast listen`` with the arguments given after ``--``; Stop interrupts it
+(so the rods stop) and runs the optional ``--after`` command. If the demo dies while it is
+wanted, it is relaunched. Nothing is stored anywhere and nothing polls a server, so there are
+no usage limits to run into.
 """
 
 from __future__ import annotations
@@ -14,18 +20,23 @@ import json
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-HEARTBEAT_S = 60.0
+DEFAULT_PORT = 8080
 STOP_GRACE_S = 20.0
+WATCH_EVERY_S = 3.0
+STOPPED_NOTE = "The demo is stopped. Press Start to bring it up."
+STARTING_NOTE = "Starting the demo..."
 
 
 def split_listen_args(argv: list[str]) -> tuple[list[str], list[str]]:
-    """``surfcast remote URL [options] -- <listen args>``: the part for argparse, and the rest.
+    """``surfcast remote [options] -- <listen args>``: the part for argparse, and the rest.
 
     argparse cannot take options after a ``*`` positional, so the split happens before it.
     """
@@ -41,64 +52,37 @@ def launch_listener(args: list[str]) -> subprocess.Popen:
     return subprocess.Popen([sys.executable, "-c", code, "listen", *args])
 
 
+def status_port_of(listen_args: list[str]) -> int | None:
+    """The ``--web PORT`` the demo will serve its own page on, if any."""
+    for i, arg in enumerate(listen_args):
+        if arg == "--web" and i + 1 < len(listen_args):
+            return int(listen_args[i + 1])
+        if arg.startswith("--web="):
+            return int(arg.split("=", 1)[1])
+    return None
+
+
 class Remote:
     def __init__(
         self,
-        control_url: str,
         secret: str,
         listen_args: list[str],
         *,
         before: str | None = None,
         after: str | None = None,
-        poll: float = 3.0,
         launch: Callable[[list[str]], subprocess.Popen] = launch_listener,
         log: Callable[[str], None] = print,
-        timeout: float = 10.0,
+        allow_origin: str = "*",
     ) -> None:
-        self.control_url, self._secret, self.listen_args = control_url, secret, listen_args
-        self.before, self.after, self.poll = before, after, poll
-        self.launch, self.log, self.timeout = launch, log, timeout
+        self._secret, self.listen_args = secret, listen_args
+        self.before, self.after, self.launch, self.log = before, after, launch, log
+        self.allow_origin = allow_origin
+        self.status_port = status_port_of(listen_args)
         self.proc: subprocess.Popen | None = None
-        self._last_report = 0.0
-        self._last_error = ""
-
-    # -- talking to the site ---------------------------------------------------------------
-
-    def _request(self, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        data = None if body is None else json.dumps(body).encode()
-        headers = {"Authorization": f"Bearer {self._secret}"}
-        if data is not None:
-            headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(
-            self.control_url, data=data, headers=headers, method="GET" if data is None else "POST"
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                payload = response.read()
-        except urllib.error.HTTPError as exc:
-            self._complain(f"remote: the site answered {exc.code}")
-            return None
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
-            reason = getattr(exc, "reason", None) or exc
-            self._complain(f"remote: cannot reach {self.control_url} ({reason}); will keep trying")
-            return None
-        if self._last_error:
-            self.log("remote: the site is reachable again")
-            self._last_error = ""
-        try:
-            return json.loads(payload or b"{}")
-        except ValueError:
-            self._complain("remote: the site sent something that is not JSON")
-            return None
-
-    def _complain(self, text: str) -> None:
-        if text != self._last_error:  # say it once, not every poll
-            self.log(text)
-            self._last_error = text
-
-    def report(self, running: bool) -> None:
-        self._last_report = time.monotonic()
-        self._request({"running": running})
+        self.want = "stopped"
+        self.since = time.time()
+        self._last_status: dict[str, Any] = {"spot": None}
+        self._lock = threading.Lock()
 
     # -- the demo process --------------------------------------------------------------------
 
@@ -114,51 +98,142 @@ class Remote:
             self.log(f"remote: the {what} command failed ({result.returncode}): {command}")
 
     def start(self) -> None:
-        self._shell(self.before, "--before")
-        self.proc = self.launch(self.listen_args)
-        self.log(f"remote: demo started (pid {self.proc.pid})")
-        self.report(True)
+        with self._lock:
+            self.want = "running"
+            if self.running:
+                return
+            self._shell(self.before, "--before")
+            self.proc = self.launch(self.listen_args)
+            self.since = time.time()
+            self.log(f"remote: demo started (pid {self.proc.pid})")
 
     def stop(self) -> None:
-        if self.proc is not None and self.proc.poll() is None:
-            self.proc.send_signal(signal.SIGINT)  # like Ctrl-C: rods stop, "finished" is posted
-            try:
-                self.proc.wait(STOP_GRACE_S)
-            except subprocess.TimeoutExpired:
-                self.log("remote: the demo did not stop politely; killing it")
-                self.proc.kill()
-                self.proc.wait()
-        self.proc = None
-        self.log("remote: demo stopped")
-        self._shell(self.after, "--after")
-        self.report(False)
-
-    # -- the loop ----------------------------------------------------------------------------
-
-    def step(self) -> None:
-        if self.proc is not None and self.proc.poll() is not None:  # it ended on its own
-            self.log(f"remote: the demo exited by itself ({self.proc.returncode})")
+        with self._lock:
+            self.want = "stopped"
+            if self.proc is None:
+                return
+            if self.proc.poll() is None:
+                self.proc.send_signal(signal.SIGINT)  # like Ctrl-C: the rods stop
+                try:
+                    self.proc.wait(STOP_GRACE_S)
+                except subprocess.TimeoutExpired:
+                    self.log("remote: the demo did not stop politely; killing it")
+                    self.proc.kill()
+                    self.proc.wait()
             self.proc = None
+            self.since = time.time()
+            self.log("remote: demo stopped")
             self._shell(self.after, "--after")
-            self.report(False)
-        control = self._request()
-        if control is not None:
-            want = control.get("want")
-            if want == "running" and not self.running:
-                self.start()
-            elif want == "stopped" and self.running:
-                self.stop()
-        if time.monotonic() - self._last_report > HEARTBEAT_S:
-            self.report(self.running)
 
-    def run(self) -> int:
-        self.log(f"remote: watching {self.control_url} every {self.poll:g} s")
-        self.report(False)
+    def watch(self) -> None:
+        """Relaunch the demo if it died while wanted; tidy up if it ended while not."""
+        with self._lock:
+            died = self.proc is not None and self.proc.poll() is not None
+            if died:
+                self.log(f"remote: the demo exited by itself ({self.proc.returncode})")
+                self.proc = None
+                self._shell(self.after, "--after")
+        if died and self.want == "running":
+            self.start()
+
+    # -- what the page reads -----------------------------------------------------------------
+
+    def state(self) -> dict[str, Any]:
+        return {"running": self.running, "want": self.want, "since": self.since}
+
+    def status(self) -> dict[str, Any]:
+        if self.running and self.status_port:
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.status_port}/status.json", timeout=2
+                ) as response:
+                    self._last_status = json.loads(response.read())
+            except (urllib.error.URLError, OSError, ValueError):
+                return {**self._last_status, "message": STARTING_NOTE, **self.state()}
+            return {**self._last_status, **self.state()}
+        note = STARTING_NOTE if self.want == "running" else STOPPED_NOTE
+        return {**self._last_status, "message": note, **self.state()}
+
+    # -- the HTTP side -----------------------------------------------------------------------
+
+    def handler_class(self) -> type[BaseHTTPRequestHandler]:
+        remote = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _send(self, status: int, body: dict[str, Any] | None = None) -> None:
+                data = b"" if body is None else json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Access-Control-Allow-Origin", remote.allow_origin)
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Cache-Control", "no-store")
+                if body is not None:
+                    self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                if data:
+                    self.wfile.write(data)
+
+            def do_OPTIONS(self) -> None:  # noqa: N802 - http.server's name
+                self._send(204)
+
+            def do_GET(self) -> None:  # noqa: N802
+                path = self.path.split("?", 1)[0]
+                if path == "/control":
+                    self._send(200, remote.state())
+                elif path == "/status.json":
+                    self._send(200, remote.status())
+                elif path == "/":
+                    self._send(200, {"service": "surfcast remote", **remote.state()})
+                else:
+                    self._send(404, {"error": "not found"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                if self.path.split("?", 1)[0] != "/control":
+                    self._send(404, {"error": "not found"})
+                    return
+                auth = (self.headers.get("Authorization") or "").strip()
+                if auth != f"Bearer {remote._secret}":
+                    self._send(401, {"error": "wrong or missing demo secret"})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                except ValueError:
+                    self._send(400, {"error": "the body must be JSON"})
+                    return
+                want = body.get("want")
+                if want == "running":
+                    remote.start()
+                elif want == "stopped":
+                    remote.stop()
+                else:
+                    self._send(400, {"error": 'want must be "running" or "stopped"'})
+                    return
+                self._send(200, remote.state())
+
+            def log_message(self, format: str, *args: Any) -> None:  # quiet
+                return
+
+        return Handler
+
+    def serve(self, port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
+        server = ThreadingHTTPServer(("", port), self.handler_class())
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def run(self, port: int = DEFAULT_PORT) -> int:
+        server = self.serve(port)
+        self.log(f"remote: control API on port {server.server_address[1]}; demo stopped")
         try:
             while True:
-                self.step()
-                time.sleep(self.poll)
+                time.sleep(WATCH_EVERY_S)
+                self.watch()
         except KeyboardInterrupt:
             if self.running:
                 self.stop()
             return 0
+        finally:
+            server.shutdown()
+            server.server_close()

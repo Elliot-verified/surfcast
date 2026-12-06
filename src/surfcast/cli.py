@@ -44,12 +44,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="serve a live page (spot, size, period, rod speed) on this port, e.g. 8000",
     )
-    parser.add_argument(
-        "--publish",
-        metavar="URL",
-        default=None,
-        help=f"post each answer to the public site's API (secret from ${web.SECRET_ENV})",
-    )
     sub = parser.add_subparsers(dest="command")
 
     fc = sub.add_parser("forecast", help="fetch a forecast for a spot")
@@ -97,12 +91,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="serve a live page (spot, size, period, rod speed) on this port, e.g. 8000",
     )
-    ask.add_argument(
-        "--publish",
-        metavar="URL",
-        default=argparse.SUPPRESS,
-        help=f"post each answer to the public site's API (secret from ${web.SECRET_ENV})",
-    )
 
     ls = sub.add_parser(
         "listen", help="voice mode: ask about a spot, hear the surf report (needs [voice])"
@@ -149,11 +137,6 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PORT",
         help="serve a live page (spot, size, period, rod speed) on this port, e.g. 8000",
     )
-    ls.add_argument(
-        "--publish",
-        metavar="URL",
-        help=f"post each answer to the public site's API (secret from ${web.SECRET_ENV})",
-    )
     ls.add_argument("--once", action="store_true", help="exit after the first forecast")
     ls.add_argument("--days", type=int, default=3, help="forecast days, 1-16 (default 3)")
     ls.add_argument("--audio", help="transcribe this audio file instead of the microphone")
@@ -166,13 +149,16 @@ def build_parser() -> argparse.ArgumentParser:
     br.add_argument("port", help="serial port of the ESP32 on this machine")
     br.add_argument("target", help="HOST:PORT of the machine running surfcast listen")
 
-    rm = sub.add_parser(
-        "remote", help="start and stop the demo from the public site's control buttons"
-    )
-    rm.add_argument("control_url", help="the site's control API, e.g. https://.../api/control")
+    rm = sub.add_parser("remote", help="serve the start/stop API the public site's buttons talk to")
+    rm.add_argument("--port", type=int, default=remote.DEFAULT_PORT, help="API port (default 8080)")
     rm.add_argument("--before", metavar="CMD", help="shell command to run before each start")
     rm.add_argument("--after", metavar="CMD", help="shell command to run after each stop")
-    rm.add_argument("--poll", type=float, default=3.0, help="seconds between checks (default 3)")
+    rm.add_argument(
+        "--allow-origin",
+        metavar="ORIGIN",
+        default="*",
+        help="site allowed to call this API from a browser (default: any)",
+    )
     rm.epilog = (
         "Put the arguments for `surfcast listen` after a double dash: remote URL -- --button 23 ..."
     )
@@ -288,9 +274,7 @@ def listen_command(args: argparse.Namespace, client: SurfForecastClient) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 1
     rod = motor.open_motor(args.motor)
-    display = screen.combine(
-        screen.open_screen(args.screen), web.open_web(args.web), web.open_publish(args.publish)
-    )
+    display = screen.combine(screen.open_screen(args.screen), web.open_web(args.web))
     try:
         return voice.listen(
             transcriber,
@@ -346,7 +330,6 @@ def main(argv: list[str] | None = None, client: SurfForecastClient | None = None
         display = screen.combine(
             screen.open_screen(getattr(args, "screen", False)),
             web.open_web(getattr(args, "web", None)),
-            web.open_publish(getattr(args, "publish", None)),
         )
         try:
             return ask(args, client or SurfForecastClient(), rod, display)
@@ -372,13 +355,12 @@ def main(argv: list[str] | None = None, client: SurfForecastClient | None = None
             print(f"error: set {web.SECRET_ENV} to the site's demo secret", file=sys.stderr)
             return 2
         return remote.Remote(
-            args.control_url,
             secret,
             listen_args,
             before=args.before,
             after=args.after,
-            poll=args.poll,
-        ).run()
+            allow_origin=args.allow_origin,
+        ).run(args.port)
 
     if args.command == "bridge":
         host, _, tcp_port = args.target.rpartition(":")

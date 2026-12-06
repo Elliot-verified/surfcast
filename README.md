@@ -123,51 +123,38 @@ surfcast ask --web 8000                                            # ask mode, p
 ```
 
 The same page also lives on the public internet at
-<https://kinetic-surf-report.vercel.app/>, for people who are not on the
-Pi's network. The Pi cannot be reached from outside, so it pushes instead:
-`--publish https://kinetic-surf-report.vercel.app/api/status` posts each
-answer to the site, which keeps only the latest one. The secret the site
-expects goes in the `SURFCAST_PUBLISH_SECRET` environment variable (on the
-Pi it is in `~/.config/surfcast/publish_secret`). A post that fails is
-logged and skipped, so no internet on the Pi never stalls the demo. After
-ten minutes without a new answer the page says the demo is not running.
-
-```bash
-SURFCAST_PUBLISH_SECRET=$(cat ~/.config/surfcast/publish_secret) \
-  surfcast listen --button 23 --motor tcp:5555 --screen --web 8000 \
-  --publish https://kinetic-surf-report.vercel.app/api/status
-```
-
-The site itself is the `site/` folder: a static page and two Vercel
-functions, `api/status.js` (the latest answer) and `api/control.js` (the
-start/stop mailbox), both keeping their data in Vercel Blob. Deploy it with
-`vercel deploy --prod` from that folder; it needs the `DEMO_SECRET`
-environment variable and a connected Blob store.
+<https://kinetic-surf-report.vercel.app/>, with Start and Stop buttons, for
+people who are not on the Pi's network. It is a static page (the `site/`
+folder, deployed with `vercel deploy --prod` from there) that talks straight
+to the Pi: `surfcast remote` on the Pi serves a small API on port 8080, and
+[Tailscale Funnel](https://tailscale.com/kb/1223/funnel) gives that port a
+stable public HTTPS address from whatever network the Pi is on. Nothing is
+stored on the site and nothing polls a server, so there are no usage limits
+to run into. The page shows "Pi: offline" whenever the Pi is unreachable.
 
 ### Starting and stopping from the site
 
-The page has Start and Stop buttons (they ask for the demo secret once and
-remember it in the browser). The Pi cannot be reached from the internet, so
-`surfcast remote` on the Pi polls the site every few seconds and does what
-the buttons asked: it launches `surfcast listen` with the arguments given
-after `--`, interrupts it on Stop (so the rods stop and the page gets a
-"finished" note), runs the optional `--before` / `--after` commands around
-it, and reports back whether the demo is running so the page can show
-"Pi: online" and the current state.
+The page's Start and Stop buttons ask for the demo secret once (remembered
+in the browser) and send it to the Pi's API. `surfcast remote` launches
+`surfcast listen` with the arguments given after `--`, interrupts it on
+Stop (so the rods stop), runs the optional `--before` / `--after` commands
+around it, and relaunches it if it dies while wanted. Its `/status.json`
+proxies the running demo's own page, so the public page shows the same
+spot, height, period and rod speed.
 
 ```bash
-SURFCAST_PUBLISH_SECRET=$(cat ~/.config/surfcast/publish_secret) \
-  surfcast remote https://kinetic-surf-report.vercel.app/api/control \
+SURFCAST_PUBLISH_SECRET=... surfcast remote --port 8080 \
   --before "sudo -n systemctl stop piscreen" --after "sudo -n systemctl start piscreen" \
   -- --button 23 --motor tcp:5555 --default-spot rockaway --screen --web 8000 \
-     --publish https://kinetic-surf-report.vercel.app/api/status \
      --mic plughw:2,0 --speaker plughw:3,0
 ```
 
 On the Pi this runs as the `surfcast-remote` systemd service (unit in
-`hardware/surfcast-remote.service`), so the buttons work from boot. While
-it runs, start the demo from the page rather than by hand, or the two will
-fight over the button pins and the rod port.
+`hardware/surfcast-remote.service`, secret in
+`~/.config/surfcast/remote.env`), and `tailscale funnel --bg 8080` exposes
+it once and survives reboots. While the service runs, start the demo from
+the page rather than by hand, or the two will fight over the button pins
+and the rod port.
 
 ### Kinetic wave rod
 

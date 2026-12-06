@@ -2,10 +2,11 @@
 # Install on the Pi:
 #   sudo cp hardware/surfcast-remote.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now surfcast-remote
-# Needs /home/pi/.config/surfcast/remote.env with SURFCAST_PUBLISH_SECRET=<the site's demo secret>.
+# Needs /home/pi/.config/surfcast/remote.env with SURFCAST_PUBLISH_SECRET=<the site's demo secret>,
+# and `sudo tailscale funnel --bg 8080` run once so the site can reach port 8080 from the internet.
 [Unit]
 Description=Kinetic Surf Report: start/stop the demo from the public site
-After=network-online.target
+After=network-online.target tailscaled.service
 Wants=network-online.target
 
 [Service]
@@ -13,10 +14,10 @@ User=pi
 WorkingDirectory=/home/pi/surfcast
 EnvironmentFile=/home/pi/.config/surfcast/remote.env
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/home/pi/surfcast/.venv/bin/surfcast remote https://kinetic-surf-report.vercel.app/api/control \
+ExecStart=/home/pi/surfcast/.venv/bin/surfcast remote --port 8080 \
+  --allow-origin https://kinetic-surf-report.vercel.app \
   --before "sudo -n systemctl stop piscreen" --after "sudo -n systemctl start piscreen" \
   -- --button 23 --motor tcp:5555 --default-spot rockaway --screen --web 8000 \
-     --publish https://kinetic-surf-report.vercel.app/api/status \
      --mic plughw:2,0 --speaker plughw:3,0
 KillSignal=SIGINT
 TimeoutStopSec=30
