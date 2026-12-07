@@ -38,6 +38,26 @@
   .hidden { display: none; }
   .idle #report { opacity: 0.35; }
 
+  /* "Surf like a pro": the Pi's face-swap stream, shown next to the report when it is up. */
+  .stage { display: flex; gap: 5vw; justify-content: center; align-items: center; flex-wrap: wrap; }
+  #pro { flex: 1 1 360px; max-width: min(92vw, 760px); }
+  #pro .frame {
+    position: relative; aspect-ratio: 16 / 9; background: #0b1a2c; border: 1px solid #16294a;
+    border-radius: 12px; overflow: hidden;
+  }
+  #pro img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #pro .frame.waiting img { visibility: hidden; }
+  #pro .note {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    padding: 1em; color: #9fb3c8; font-size: clamp(14px, 1.8vw, 20px);
+  }
+  #pro .frame.waiting .note { display: flex; }
+  #pro .label { margin-top: 1.5vh; }
+  #pro .small { color: #5a6b80; font-size: clamp(12px, 1.4vw, 16px); margin-top: 0.5vh; }
+  body.pro #spot { font-size: clamp(28px, 5vw, 72px); }
+  body.pro #height { font-size: clamp(64px, 14vw, 180px); }
+  body.pro .stat { font-size: clamp(24px, 3.5vw, 48px); }
+
   #controls {
     position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px;
     background: #0b1a2c; border-top: 1px solid #16294a;
@@ -53,6 +73,7 @@
     cursor: pointer; color: #06111f; background: #b9f26d;
   }
   #controls button.stop { background: #ffc864; }
+  #controls button.go { background: #5ec8ff; }
   #controls button:disabled { opacity: 0.4; cursor: default; }
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
          background: #5a6b80; margin-right: 6px; vertical-align: middle; }
@@ -65,15 +86,25 @@
 <main>
   <header>Kinetic Surf Report</header>
   <div id="message">Looking for the Pi...</div>
-  <section id="report" class="hidden">
-    <h1 id="spot"></h1>
-    <p id="height"></p>
-    <div class="label">wave height today</div>
-    <div class="row">
-      <div><div class="stat period" id="period"></div><div class="label">wave period</div></div>
-      <div><div class="stat rod" id="rod"></div><div class="label">wave rod</div></div>
-    </div>
-  </section>
+  <div class="stage">
+    <section id="report" class="hidden">
+      <h1 id="spot"></h1>
+      <p id="height"></p>
+      <div class="label">wave height today</div>
+      <div class="row">
+        <div><div class="stat period" id="period"></div><div class="label">wave period</div></div>
+        <div><div class="stat rod" id="rod"></div><div class="label">wave rod</div></div>
+      </div>
+    </section>
+    <aside id="pro" class="hidden">
+      <div class="frame waiting">
+        <img id="pro-video" alt="The surf clip, with the face of whoever stands in front of the Pi's webcam on the surfer">
+        <div class="note" id="pro-note">Connecting to the Pi's camera...</div>
+      </div>
+      <div class="label">surf like a pro</div>
+      <div class="small">Stand in front of the Pi's webcam and the surfer gets your face. Nothing is recorded.</div>
+    </aside>
+  </div>
   <div id="updated"></div>
 </main>
 <footer id="controls">
@@ -81,6 +112,8 @@
   <input id="secret" type="password" placeholder="demo secret" autocomplete="off">
   <button id="start" disabled>Start demo</button>
   <button id="stop" class="stop" disabled>Stop demo</button>
+  <input id="typed" placeholder="or type a spot, e.g. malibu" autocomplete="off" disabled>
+  <button id="go" class="go" disabled>Go</button>
   <span id="control-note"></span>
 </footer>
 <script>
@@ -89,9 +122,47 @@
 
   function text(id, value) { document.getElementById(id).textContent = value; }
 
+  // The face-swap stream is an MJPEG <img>. It is (re)connected when the Pi first reports it,
+  // whenever the Pi restarts it ("since" changes), and when the browser gives up on it.
+  var pro = {since: null, quiet: 0};
+
+  function showPro(f) {
+    var aside = document.getElementById("pro");
+    var frame = aside.querySelector(".frame");
+    var img = document.getElementById("pro-video");
+    if (!f || !f.available) {
+      aside.classList.add("hidden");
+      document.body.classList.remove("pro");
+      if (img.getAttribute("src")) img.removeAttribute("src");
+      pro.since = null;
+      return;
+    }
+    aside.classList.remove("hidden");
+    document.body.classList.add("pro");
+    // The Pi counts watchers; if it sees none while we think we are watching, we got cut off.
+    pro.quiet = (pro.since !== null && !f.watchers) ? pro.quiet + 1 : 0;
+    if (pro.since !== f.since || pro.quiet >= 3) {
+      pro.since = f.since;
+      pro.quiet = 0;
+      frame.classList.add("waiting");
+      text("pro-note", "Connecting to the Pi's camera...");
+      img.src = PI + "/faceswap.mjpg?since=" + f.since;
+    }
+  }
+
+  document.getElementById("pro-video").onload = function () {
+    document.querySelector("#pro .frame").classList.remove("waiting");
+  };
+  document.getElementById("pro-video").onerror = function () {
+    document.querySelector("#pro .frame").classList.add("waiting");
+    text("pro-note", "The camera stream dropped. Reconnecting...");
+    pro.since = null;  // the next poll reconnects
+  };
+
   function showStatus(s) {
     var report = document.getElementById("report");
     document.body.classList.toggle("idle", !s.running);
+    showPro(s.faceswap);
     if (s.spot) {
       report.classList.remove("hidden");
       text("spot", s.spot);
@@ -116,10 +187,14 @@
       : c.running ? "Pi: demo running" : "Pi: demo stopped");
     document.getElementById("start").disabled = !online || c.want === "running";
     document.getElementById("stop").disabled = !online || c.want === "stopped";
+    var canType = online && Boolean(c.running);  // a typed spot needs the demo up
+    document.getElementById("typed").disabled = !canType;
+    document.getElementById("go").disabled = !canType;
   }
 
   function offline() {
     showControl({want: "stopped", running: false}, false);
+    showPro(null);
     document.body.classList.add("idle");
     text("message", "The Pi is offline right now.");
   }
@@ -148,7 +223,29 @@
     }).catch(function () { text("control-note", "Could not reach the Pi."); });
   }
 
+  function askSpot() {
+    var secret = document.getElementById("secret").value.trim();
+    var spot = document.getElementById("typed").value.trim();
+    if (!secret) { text("control-note", "Enter the demo secret first."); return; }
+    if (!spot) { text("control-note", "Type a surf spot first."); return; }
+    localStorage.setItem("demo-secret", secret);
+    text("control-note", "Asking about " + spot + "...");
+    fetch(PI + "/ask", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + secret},
+      body: JSON.stringify({spot: spot}),
+    }).then(function (r) {
+      if (r.status === 401) { text("control-note", "Wrong secret."); return; }
+      return r.json().then(function (j) {
+        if (r.ok) { text("control-note", "Asked about " + j.asked + "."); document.getElementById("typed").value = ""; }
+        else { text("control-note", j.error || ("The Pi answered " + r.status + ".")); }
+      });
+    }).catch(function () { text("control-note", "Could not reach the Pi."); });
+  }
+
   document.getElementById("secret").value = localStorage.getItem("demo-secret") || "";
+  document.getElementById("go").onclick = askSpot;
+  document.getElementById("typed").onkeydown = function (e) { if (e.key === "Enter") askSpot(); };
   document.getElementById("start").onclick = function () { ask("running"); };
   document.getElementById("stop").onclick = function () { ask("stopped"); };
   poll();

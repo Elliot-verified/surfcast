@@ -5,6 +5,10 @@ Anything on the same network opens http://<the Pi>:8000 and sees what the demo l
 updated within a couple of seconds of each answer. The page is plain HTML with a little
 script that polls ``/status.json``; nothing beyond the standard library is used, so it runs
 on the Pi as it is.
+
+The page also takes a typed spot: ``POST /ask`` with ``{"spot": "malibu"}`` answers it just as
+if it had been said into the microphone (``surfcast listen`` hooks ``on_ask`` up; ``surfcast
+ask`` does not, and then the route says so).
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from surfcast.screen import lines_for
 
 DEFAULT_PORT = 8000
 WAITING = "Waiting for the first forecast..."
+NO_TYPING = "Typing a spot is not available right now."
 SECRET_ENV = "SURFCAST_PUBLISH_SECRET"  # the demo secret the public site's buttons send
 
 PAGE = """<!doctype html>
@@ -61,6 +66,12 @@ PAGE = """<!doctype html>
   .stat.rod { color: #b9f26d; }
   #updated { color: #5a6b80; font-size: clamp(12px, 1.6vw, 18px); margin-top: 5vh; }
   .hidden { display: none; }
+  #ask { margin-top: 3vh; font-size: 15px; color: #9fb3c8; }
+  #ask input { background: #0b1a2c; color: #f3f6fa; border: 1px solid #2a3f63; border-radius: 6px;
+               padding: 7px 10px; font-size: 15px; width: 14em; }
+  #ask button { border: 0; border-radius: 6px; padding: 8px 14px; font-size: 15px; font-weight: 600;
+                cursor: pointer; color: #06111f; background: #5ec8ff; margin-left: 6px; }
+  #ask-note { margin-left: 10px; }
 </style>
 </head>
 <body>
@@ -76,9 +87,25 @@ PAGE = """<!doctype html>
     </div>
   </section>
   <div id="updated"></div>
+  <form id="ask" autocomplete="off">
+    <input id="typed" placeholder="or type a spot, e.g. malibu">
+    <button type="submit">Go</button>
+    <span id="ask-note"></span>
+  </form>
 </main>
 <script>
   function text(id, value) { document.getElementById(id).textContent = value; }
+  document.getElementById("ask").onsubmit = function (e) {
+    e.preventDefault();
+    var spot = document.getElementById("typed").value.trim();
+    if (!spot) return;
+    text("ask-note", "Asking...");
+    fetch("/ask", {method: "POST", headers: {"Content-Type": "application/json"},
+                   body: JSON.stringify({spot: spot})})
+      .then(function (r) { return r.json().then(function (j) { return [r.ok, j]; }); })
+      .then(function (okj) { text("ask-note", okj[0] ? "" : (okj[1].error || "Sorry.")); })
+      .catch(function () { text("ask-note", "Could not reach the demo."); });
+  };
   function fill(s) {
     text("message", s.message || "");
     var report = document.getElementById("report");
@@ -111,8 +138,17 @@ PAGE = """<!doctype html>
 class StatusPage:
     """A ``Screen`` that is also a web server: what it is told to show, it serves."""
 
-    def __init__(self, port: int = DEFAULT_PORT, *, log: Callable[[str], None] = print) -> None:
+    def __init__(
+        self,
+        port: int = DEFAULT_PORT,
+        *,
+        log: Callable[[str], None] = print,
+        on_ask: Callable[[str], str | None] | None = None,
+    ) -> None:
         self.log = log
+        # Called with a typed spot; returns why it cannot be answered, or None once it is
+        # being answered. ``surfcast listen`` sets this; without it, typing is unavailable.
+        self.on_ask = on_ask
         self._lock = threading.Lock()
         self._state: dict[str, Any] = {
             "spot": None,
@@ -136,6 +172,20 @@ class StatusPage:
                 else:
                     self._reply(404, "text/plain; charset=utf-8", b"not found\n")
 
+            def do_POST(self) -> None:  # noqa: N802 - http.server's name
+                if self.path.split("?", 1)[0] != "/ask":
+                    self._reply(404, "text/plain; charset=utf-8", b"not found\n")
+                    return
+                status, body = page.ask(self._json_body())
+                self._reply(status, "application/json", json.dumps(body).encode())
+
+            def _json_body(self) -> Any:
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    return json.loads(self.rfile.read(length) or b"{}")
+                except ValueError:
+                    return None
+
             def _reply(self, status: int, content_type: str, body: bytes) -> None:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
@@ -158,6 +208,21 @@ class StatusPage:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return dict(self._state)
+
+    def ask(self, body: Any) -> tuple[int, dict[str, Any]]:
+        """Answer a typed spot: the HTTP status and JSON for ``POST /ask``."""
+        if not isinstance(body, dict) or not isinstance(body.get("spot"), str):
+            return 400, {"error": 'send JSON like {"spot": "malibu"}'}
+        spot = body["spot"].strip()
+        if not spot:
+            return 400, {"error": "please name a surf spot"}
+        if self.on_ask is None:
+            return 503, {"error": NO_TYPING}
+        problem = self.on_ask(spot)
+        if problem:
+            return 400, {"error": problem}
+        self.log(f"web: typed spot {spot!r}")
+        return 202, {"asked": spot}
 
     def show(self, name: str, height_ft: float | None, period_s: float | None) -> None:
         with self._lock:

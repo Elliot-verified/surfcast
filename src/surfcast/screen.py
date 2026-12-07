@@ -114,6 +114,13 @@ class MultiScreen:
             each.close()
 
 
+def leaves(screen: Screen | None) -> list[Screen]:
+    """The real screens behind ``screen``: itself, or each one inside a combined screen."""
+    if screen is None:
+        return []
+    return list(getattr(screen, "screens", [screen]))
+
+
 def combine(*screens: Screen | None) -> Screen | None:
     """Whatever screens are present, as one (or None when there are none)."""
     present = [each for each in screens if each is not None]

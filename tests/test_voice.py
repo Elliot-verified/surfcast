@@ -402,3 +402,58 @@ def test_listen_feeds_the_transcriber_through_a_mic_gate(client):
     rc = voice.listen(Rec(), iter([b""]), client, wake=None, once=True, out=lambda t: None)
     assert rc == 0
     assert isinstance(seen["chunks"], voice.MicGate)
+
+
+class FakeAskPage:
+    """Like the live page: a screen that can also hand over a typed spot."""
+
+    def __init__(self):
+        self.on_ask = None
+        self.shown: list[tuple] = []
+
+    def show(self, name, height_ft, period_s):
+        self.shown.append((name, height_ft, period_s))
+
+    def message(self, text):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_typed_spot_on_the_page_is_answered_without_a_press(client):
+    import time
+
+    from surfcast import screen
+
+    page = FakeAskPage()
+    other = FakeAskPage()
+    other.on_ask = "untouched"
+    del other.on_ask  # a plain screen with no on_ask is left alone
+
+    class Typing(FakeTranscriber):
+        def transcribe(self, chunks):
+            for _chunk in chunks:
+                pass
+            assert page.on_ask is not None, "listen did not hook the page up"
+            assert page.on_ask("malibu") is None  # answered in the background
+            assert "unknown spot" in page.on_ask("atlantis")
+            assert "please name" in page.on_ask("")
+            deadline = time.monotonic() + 5
+            while not page.shown and time.monotonic() < deadline:
+                time.sleep(0.02)
+            yield from ()
+
+    said: list[str] = []
+    rc = voice.listen(
+        Typing([]),
+        [b"\x00" * 10],
+        client,
+        speak=said.append,
+        out=lambda t: None,
+        screen=screen.combine(page, other),
+    )
+    assert rc == 0
+    assert page.shown and page.shown[0][0] == "Malibu (Surfrider)"
+    assert said and said[0].startswith("Here's Malibu on ")
+    assert not hasattr(other, "on_ask")

@@ -104,7 +104,9 @@ class NetMotor:
     """Any number of rods over TCP: ``surfcast bridge`` instances and/or Wi-Fi boards.
 
     Boards connect whenever they like (a background thread keeps accepting), every command
-    goes to all of them, and a board that drops off is forgotten until it reconnects.
+    goes to all of them, and a board that drops off is forgotten until it reconnects. A board
+    that connects after the rods were told to turn is told the current speed and mode as it
+    arrives, so a late or rebooted rod catches up instead of idling until the next forecast.
     """
 
     def __init__(
@@ -114,6 +116,8 @@ class NetMotor:
         self.connect_timeout = connect_timeout
         self.boards: dict[socket.socket, str] = {}
         self._seen_a_board = False
+        self._speed: str | None = None  # what the rods were last told; replayed to late joiners
+        self._mode: str | None = None
         self._lock = threading.Lock()
         self._buffers: dict[socket.socket, bytes] = {}
         self._server = socket.socket()
@@ -135,7 +139,16 @@ class NetMotor:
                 self.boards[conn] = peer[0]
                 self._buffers[conn] = b""
                 self._seen_a_board = True
-            self.log(f"motor: rod connected from {peer[0]} ({len(self.boards)} connected)")
+                catch_up = [c for c in (self._speed, self._mode) if c]
+                if catch_up:
+                    try:
+                        conn.sendall("".join(c + "\n" for c in catch_up).encode())
+                    except OSError as exc:
+                        self._drop(conn, exc.strerror or str(exc))
+                        continue
+                count = len(self.boards)
+            told = f"; told it {' '.join(catch_up)}" if catch_up else ""
+            self.log(f"motor: rod connected from {peer[0]} ({count} connected){told}")
 
     def wait_for_board(self, timeout: float | None = None) -> bool:
         deadline = None if timeout is None else time.monotonic() + timeout
@@ -166,6 +179,7 @@ class NetMotor:
                 self.log(f"motor: no rod yet; waiting up to {timeout:g} s before {command!r}")
                 self.wait_for_board(timeout)
         with self._lock:
+            self._remember(command.strip())
             if not self.boards:
                 self.log(f"motor: no rod connected; skipped {command!r}")
                 return []
@@ -200,6 +214,15 @@ class NetMotor:
                             answered.add(conn)
                             self.log(f"motor< {text}")
             return replies
+
+    def _remember(self, command: str) -> None:
+        """Keep what a rod that connects later must be told (call with the lock held)."""
+        if command == "s":
+            self._speed = self._mode = None
+        elif command.isdigit():
+            self._speed = command
+        elif command in ("c", "f", "r"):
+            self._mode = command
 
     def show(self, period_s: float | None) -> None:
         self.send(str(rpm_for(period_s)))

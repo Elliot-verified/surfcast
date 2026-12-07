@@ -6,7 +6,7 @@ import argparse
 import os
 import sys
 
-from surfcast import __version__, bridge, button, motor, remote, screen, voice, web
+from surfcast import __version__, bridge, button, faceswap, motor, remote, screen, voice, web
 from surfcast.client import ForecastError, SurfForecastClient
 from surfcast.format import render_csv, render_json, render_table
 from surfcast.models import Spot
@@ -159,8 +159,79 @@ def build_parser() -> argparse.ArgumentParser:
         default="*",
         help="site allowed to call this API from a browser (default: any)",
     )
+    rm.add_argument(
+        "--faceswap",
+        metavar="CLIP",
+        help="also serve the 'surf like a pro' stream at /faceswap.mjpg from this clip",
+    )
+    rm.add_argument(
+        "--faceswap-camera",
+        metavar="DEV",
+        default="0",
+        help="webcam for --faceswap: an index like 0 or a device like /dev/video0 (default 0)",
+    )
+    rm.add_argument(
+        "--faceswap-fps",
+        type=float,
+        default=faceswap.DEFAULT_FPS,
+        metavar="FPS",
+        help=f"frame rate of the stream (default {faceswap.DEFAULT_FPS:g})",
+    )
+    rm.add_argument(
+        "--faceswap-width",
+        type=int,
+        default=faceswap.DEFAULT_WIDTH,
+        metavar="PX",
+        help=f"width of the stream in pixels (default {faceswap.DEFAULT_WIDTH})",
+    )
     rm.epilog = (
         "Put the arguments for `surfcast listen` after a double dash: remote URL -- --button 23 ..."
+    )
+
+    fs = sub.add_parser(
+        "faceswap",
+        help="surf like a pro: stream the clip with the webcam's face on the surfer ([faceswap])",
+    )
+    fs.add_argument(
+        "clip",
+        nargs="?",
+        default=faceswap.DEFAULT_CLIP,
+        help=f"the surfing clip to loop (default {faceswap.DEFAULT_CLIP})",
+    )
+    fs.add_argument(
+        "--prepare",
+        action="store_true",
+        help="find the surfer's face in every frame of the clip and save the track, then exit",
+    )
+    fs.add_argument(
+        "--track", metavar="FILE", help="the track file (default: the clip's name with .json)"
+    )
+    fs.add_argument(
+        "--camera",
+        metavar="DEV",
+        default="0",
+        help="webcam: an index like 0 or a device like /dev/video0 (default 0)",
+    )
+    fs.add_argument(
+        "--port", type=int, default=faceswap.DEFAULT_PORT, help="serve the stream on this port"
+    )
+    fs.add_argument(
+        "--fps",
+        type=float,
+        default=faceswap.DEFAULT_FPS,
+        help=f"frame rate of the stream (default {faceswap.DEFAULT_FPS:g})",
+    )
+    fs.add_argument(
+        "--width",
+        type=int,
+        default=faceswap.DEFAULT_WIDTH,
+        help=f"width of the stream in pixels (default {faceswap.DEFAULT_WIDTH})",
+    )
+    fs.add_argument(
+        "--quality",
+        type=int,
+        default=faceswap.DEFAULT_QUALITY,
+        help=f"JPEG quality 1-100 (default {faceswap.DEFAULT_QUALITY})",
     )
 
     mt = sub.add_parser("motor", help="drive the wave rod directly (bench test, no forecast)")
@@ -319,6 +390,31 @@ def motor_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def faceswap_command(args: argparse.Namespace) -> int:
+    track = args.track or faceswap.track_path_for(args.clip)
+    try:
+        if args.prepare:
+            found = faceswap.prepare_track(args.clip)
+            found.save(track)
+            print(f"faceswap: track written to {track}")
+            if not found.faces:
+                print("faceswap: no face found in the clip; try another clip", file=sys.stderr)
+                return 1
+            return 0
+        stream = faceswap.open_stream(
+            args.clip,
+            track,
+            camera=args.camera,
+            width=args.width,
+            fps=args.fps,
+            quality=args.quality,
+        )
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return faceswap.run(stream, args.port)
+
+
 def main(argv: list[str] | None = None, client: SurfForecastClient | None = None) -> int:
     argv, listen_args = remote.split_listen_args(sys.argv[1:] if argv is None else list(argv))
     args = build_parser().parse_args(argv)
@@ -349,17 +445,33 @@ def main(argv: list[str] | None = None, client: SurfForecastClient | None = None
     if args.command == "motor":
         return motor_command(args)
 
+    if args.command == "faceswap":
+        return faceswap_command(args)
+
     if args.command == "remote":
         secret = os.environ.get(web.SECRET_ENV)
         if not secret:
             print(f"error: set {web.SECRET_ENV} to the site's demo secret", file=sys.stderr)
             return 2
+        stream = None
+        if args.faceswap:
+            try:
+                stream = faceswap.open_stream(
+                    args.faceswap,
+                    camera=args.faceswap_camera,
+                    width=args.faceswap_width,
+                    fps=args.faceswap_fps,
+                )
+            except RuntimeError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
         return remote.Remote(
             secret,
             listen_args,
             before=args.before,
             after=args.after,
             allow_origin=args.allow_origin,
+            stream=stream,
         ).run(args.port)
 
     if args.command == "bridge":

@@ -209,3 +209,35 @@ def test_tcp_motor_stop_without_a_board_does_not_wait():
     finally:
         rod.close()
     assert any("skipped 's'" in line for line in logs)
+
+
+def test_tcp_motor_tells_a_late_rod_the_current_speed():
+    """A rod that connects after the forecast (slow Wi-Fi join, a reboot) is told the speed
+    and mode the others already run at, so it does not idle until the next answer."""
+    port = free_port()
+    logs: list[str] = []
+    seen_a: list[str] = []
+    seen_b: list[str] = []
+    seen_c: list[str] = []
+    rod = motor.NetMotor(port, log=logs.append)
+    try:
+        a = fake_board(port, 3, seen_a)
+        assert rod.wait_for_board(timeout=5)
+        rod.show(6)  # 6 s period -> 10 rpm, continuous
+        b = fake_board(port, 2, seen_b)  # joins late: caught up on connect, no send needed
+        b.join(timeout=5)
+        assert seen_b == ["10", "c"]
+        assert any("told it 10 c" in line for line in logs)
+        rod.stop()
+        a.join(timeout=5)
+        c = fake_board(port, 1, seen_c)  # joins after the stop: nothing to catch up on
+        deadline = time.monotonic() + 5
+        while sum("rod connected from" in line for line in logs) < 3:
+            assert time.monotonic() < deadline, "the third board never connected"
+            time.sleep(0.05)
+        assert rod.send("s") == ["stopped"]  # a and b have left; only c answers
+        c.join(timeout=5)
+    finally:
+        rod.close()
+    assert seen_a == ["10", "c", "s"]
+    assert seen_c == ["s"]

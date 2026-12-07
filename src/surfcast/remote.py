@@ -5,8 +5,12 @@ or reachable on the hotspot). The public page polls it and presses its buttons a
 
     GET  /control              {"running": bool, "want": "running"|"stopped", "since": ...}
     POST /control {"want": "running"|"stopped"}   needs "Authorization: Bearer <demo secret>"
+    POST /ask {"spot": "malibu"}   a typed spot, answered as if it had been said (same secret)
     GET  /status.json          what the demo last answered (proxied from the running demo's
-                               own page, or the last answer with a "stopped" note)
+                               own page, or the last answer with a "stopped" note), plus a
+                               "faceswap" entry saying whether the face-swap stream is up
+    GET  /faceswap.mjpg        the "surf like a pro" stream (with --faceswap; see faceswap.py)
+    GET  /faceswap.jpg         one frame of it
 
 Start launches ``surfcast listen`` with the arguments given after ``--``; Stop interrupts it
 (so the rods stop) and runs the optional ``--after`` command. If the demo dies while it is
@@ -28,11 +32,15 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from surfcast import faceswap
+
 DEFAULT_PORT = 8080
 STOP_GRACE_S = 20.0
 WATCH_EVERY_S = 3.0
 STOPPED_NOTE = "The demo is stopped. Press Start to bring it up."
 STARTING_NOTE = "Starting the demo..."
+NOT_RUNNING = "The demo is stopped. Press Start first."
+NOT_ANSWERING = "The demo is not answering yet; try again in a moment."
 
 
 def split_listen_args(argv: list[str]) -> tuple[list[str], list[str]]:
@@ -73,10 +81,12 @@ class Remote:
         launch: Callable[[list[str]], subprocess.Popen] = launch_listener,
         log: Callable[[str], None] = print,
         allow_origin: str = "*",
+        stream: faceswap.Streamer | None = None,
     ) -> None:
         self._secret, self.listen_args = secret, listen_args
         self.before, self.after, self.launch, self.log = before, after, launch, log
         self.allow_origin = allow_origin
+        self.stream = stream
         self.status_port = status_port_of(listen_args)
         self.proc: subprocess.Popen | None = None
         self.want = "stopped"
@@ -141,7 +151,35 @@ class Remote:
     def state(self) -> dict[str, Any]:
         return {"running": self.running, "want": self.want, "since": self.since}
 
+    def ask(self, spot: str) -> tuple[int, dict[str, Any]]:
+        """Hand a typed spot to the running demo's page; its answer (status, JSON) comes back."""
+        if not (self.running and self.status_port):
+            return 409, {"error": NOT_RUNNING}
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.status_port}/ask",
+            data=json.dumps({"spot": spot}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.loads(response.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            try:
+                return exc.code, json.loads(exc.read() or b"{}")
+            except ValueError:
+                return exc.code, {"error": f"the demo answered {exc.code}"}
+        except (urllib.error.URLError, OSError, ValueError):
+            return 502, {"error": NOT_ANSWERING}
+
+    def faceswap_info(self) -> dict[str, Any]:
+        """What the page needs to know about the face-swap stream (shown next to the report)."""
+        return self.stream.info() if self.stream else {"available": False}
+
     def status(self) -> dict[str, Any]:
+        return {**self._status(), "faceswap": self.faceswap_info()}
+
+    def _status(self) -> dict[str, Any]:
         if self.running and self.status_port:
             try:
                 with urllib.request.urlopen(
@@ -183,13 +221,23 @@ class Remote:
                     self._send(200, remote.state())
                 elif path == "/status.json":
                     self._send(200, remote.status())
+                elif path in ("/faceswap.mjpg", "/faceswap.jpg"):
+                    if remote.stream is None or remote.stream.closed:
+                        self._send(
+                            404, {"error": "no face swap running (surfcast remote --faceswap)"}
+                        )
+                    elif path == "/faceswap.mjpg":
+                        faceswap.send_stream(self, remote.stream, remote.allow_origin)
+                    else:
+                        faceswap.send_snapshot(self, remote.stream, remote.allow_origin)
                 elif path == "/":
                     self._send(200, {"service": "surfcast remote", **remote.state()})
                 else:
                     self._send(404, {"error": "not found"})
 
             def do_POST(self) -> None:  # noqa: N802
-                if self.path.split("?", 1)[0] != "/control":
+                path = self.path.split("?", 1)[0]
+                if path not in ("/control", "/ask"):
                     self._send(404, {"error": "not found"})
                     return
                 auth = (self.headers.get("Authorization") or "").strip()
@@ -201,6 +249,13 @@ class Remote:
                     body = json.loads(self.rfile.read(length) or b"{}")
                 except ValueError:
                     self._send(400, {"error": "the body must be JSON"})
+                    return
+                if path == "/ask":
+                    spot = body.get("spot") if isinstance(body, dict) else None
+                    if not isinstance(spot, str) or not spot.strip():
+                        self._send(400, {"error": "please name a surf spot"})
+                        return
+                    self._send(*remote.ask(spot.strip()))
                     return
                 want = body.get("want")
                 if want == "running":
@@ -235,5 +290,7 @@ class Remote:
                 self.stop()
             return 0
         finally:
+            if self.stream:
+                self.stream.close()
             server.shutdown()
             server.server_close()

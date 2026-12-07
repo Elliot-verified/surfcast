@@ -18,6 +18,21 @@ def get(port: int, path: str) -> tuple[int, str, bytes]:
         return resp.status, resp.headers.get("Content-Type", ""), resp.read()
 
 
+def post(port: int, path: str, body: bytes) -> tuple[int, dict]:
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}",
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        return exc.code, json.loads(raw) if raw.startswith(b"{") else {}
+
+
 @pytest.fixture
 def page():
     page = web.StatusPage(0, log=lambda text: None)  # port 0: any free one
@@ -131,3 +146,31 @@ def test_ask_mode_puts_the_answer_on_the_page(monkeypatch, client):
     assert opened == [8000]
     assert pitft.shown[0][0] == "Malibu (Surfrider)" and pitft.closed
     assert state["spot"] == "Malibu" and state["height_ft"] is not None
+
+
+def test_typed_spot_is_unavailable_until_something_answers_it(page):
+    status, body = post(page.port, "/ask", b'{"spot": "malibu"}')
+    assert status == 503 and body["error"] == web.NO_TYPING
+
+
+def test_typed_spot_is_checked_then_answered(page):
+    asked: list[str] = []
+
+    def on_ask(spot: str) -> str | None:
+        asked.append(spot)
+        return "unknown spot 'atlantis'" if spot == "atlantis" else None
+
+    page.on_ask = on_ask
+    assert post(page.port, "/ask", b'{"spot": " malibu "}') == (202, {"asked": "malibu"})
+    status, body = post(page.port, "/ask", b'{"spot": "atlantis"}')
+    assert status == 400 and "atlantis" in body["error"]
+    assert post(page.port, "/ask", b'{"spot": "  "}')[0] == 400
+    assert post(page.port, "/ask", b"not json")[0] == 400
+    assert post(page.port, "/ask", b'{"spot": 7}')[0] == 400
+    assert post(page.port, "/elsewhere", b"{}")[0] == 404
+    assert asked == ["malibu", "atlantis"]
+
+
+def test_page_html_has_a_box_to_type_a_spot(page):
+    html = get(page.port, "/")[2].decode()
+    assert 'id="typed"' in html and "/ask" in html

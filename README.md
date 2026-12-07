@@ -5,7 +5,8 @@ wave height, swell height/period/direction, and wind.
 
 Data comes from the free [Open-Meteo](https://open-meteo.com/) marine and
 weather APIs. No API key required. Zero runtime dependencies (voice mode
-optionally adds [Vosk](https://alphacephei.com/vosk/) for offline speech recognition).
+optionally adds [Vosk](https://alphacephei.com/vosk/) for offline speech recognition,
+and the face-swap stream adds OpenCV).
 
 ## Install
 
@@ -155,6 +156,68 @@ On the Pi this runs as the `surfcast-remote` systemd service (unit in
 it once and survives reboots. While the service runs, start the demo from
 the page rather than by hand, or the two will fight over the button pins
 and the rod port.
+
+### Surf like a pro (face swap)
+
+Plug a USB webcam into the Pi and the demo can put the face of whoever is
+standing in front of it onto a surfer riding a wave. The clip loops; while
+nobody is in front of the camera it plays untouched, and as soon as a face
+shows up it gets the ride. The result is a video stream the public page
+shows next to the report. Nothing is recorded or stored anywhere: a webcam
+frame lives in memory only for the one output frame it goes into, and the
+camera is not even read while nobody is watching the stream. Only use it
+with people who are actually standing in front of the demo's webcam.
+
+The surfer clip lives in `hardware/faceswap/` with its source and licence
+in `hardware/faceswap/SOURCE.md`. It needs OpenCV and numpy, which are the
+only non-standard-library packages in the project:
+
+```bash
+pip install "surfcast[faceswap]"     # opencv-python-headless and numpy (on the Pi: into .venv)
+```
+
+(`sudo apt install python3-opencv` works too, but only for a venv created
+with `--system-site-packages`; the Pi's `.venv` is not, so use pip there.)
+
+The surfer's face is found once, offline, and saved next to the clip, so the
+Pi only has to find the one live face. The saved track for the bundled clip
+is in the repo; redo it only if you swap the clip. Do it on a laptop with
+MediaPipe installed (`pip install "surfcast[prepare]"`): surf footage is
+tilted, wide-angle and covered in spray, and OpenCV's own face detector,
+which is used when MediaPipe is missing, finds the surfer in a fifth of the
+frames where MediaPipe finds him in nearly all of them.
+
+```bash
+surfcast faceswap --prepare hardware/faceswap/surfer.mp4   # writes hardware/faceswap/surfer.json
+```
+
+To try it on its own, plug the webcam in, find it, and start the stream:
+
+```bash
+ls /dev/video*                     # the webcam is usually /dev/video0 (the Pi's own
+                                   # video19 and up are not cameras); v4l2-ctl --list-devices names them
+surfcast faceswap hardware/faceswap/surfer.mp4 --camera /dev/video0 --port 8090
+```
+
+Then open `http://<the Pi>:8090/` on anything on the same network and stand
+in front of the camera. The stream itself is `/faceswap.mjpg` (an MJPEG
+stream any `<img>` tag can show) and one frame of it is `/faceswap.jpg`.
+`--fps 12` and `--width 640` are the defaults and keep a Pi 5 comfortable
+alongside the voice demo; the clip is found with OpenCV's bundled face and
+eye detectors, the webcam face is turned and scaled so its eyes land on the
+surfer's, and it is blended in with a feathered edge and the clip's colours.
+
+For the public page, give `surfcast remote` the clip and it serves the same
+stream from its own port, so Tailscale Funnel already publishes it:
+
+```bash
+surfcast remote --port 8080 --faceswap hardware/faceswap/surfer.mp4 --faceswap-camera /dev/video0 -- ...
+```
+
+`/status.json` then carries a `faceswap` entry (`available`, `face`, `fps`,
+`watchers`) and the page shows the stream next to the report, or a note
+while it connects, and hides it when the Pi or the stream is off. The
+systemd unit in `hardware/surfcast-remote.service` has the flags in place.
 
 ### Kinetic wave rod
 

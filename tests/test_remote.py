@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from surfcast import remote
+from surfcast import faceswap, remote
 from surfcast.cli import build_parser, main
 
 SLEEPER = "import signal, time; signal.signal(signal.SIGINT, lambda *a: exit(0)); time.sleep(60)"
@@ -31,11 +31,24 @@ def fake_launch(seen: list[list[str]]):
 def demo_page():
     """A stand-in for the running demo's own page: serves one status document."""
     doc = {"spot": "Rockaway Beach", "height_ft": 4.1, "period_s": 4.55, "rpm": 13, "message": ""}
+    asked: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            body = json.dumps(doc).encode()
-            self.send_response(200)
+            self._reply(200, doc)
+
+        def do_POST(self):  # the page's /ask: it checks the spot name and answers in the background
+            length = int(self.headers.get("Content-Length") or 0)
+            spot = json.loads(self.rfile.read(length))["spot"]
+            asked.append(spot)
+            if spot == "atlantis":
+                self._reply(400, {"error": "unknown spot 'atlantis'"})
+            else:
+                self._reply(202, {"asked": spot})
+
+        def _reply(self, status, payload):
+            body = json.dumps(payload).encode()
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -46,6 +59,7 @@ def demo_page():
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    doc["asked"] = asked  # what the demo page was asked to answer, for the tests to check
     yield server.server_address[1], doc
     server.shutdown()
     server.server_close()
@@ -140,6 +154,23 @@ def test_status_proxies_the_running_demo_and_explains_when_stopped(agent, demo_p
     assert body["message"] == remote.STOPPED_NOTE and body["running"] is False
 
 
+def test_typed_spot_is_handed_to_the_running_demo(agent, demo_page):
+    agent, port, *_ = agent
+    _, doc = demo_page
+    assert call(port, "/ask", {"spot": "malibu"})[0] == 401  # the secret is needed, like Start
+    status, body, _ = call(port, "/ask", {"spot": "malibu"}, secret="hush")
+    assert status == 409 and body["error"] == remote.NOT_RUNNING
+
+    agent.start()
+    status, body, _ = call(port, "/ask", {"spot": " malibu "}, secret="hush")
+    assert status == 202 and body == {"asked": "malibu"}
+    status, body, _ = call(port, "/ask", {"spot": "atlantis"}, secret="hush")
+    assert status == 400 and "atlantis" in body["error"]
+    assert call(port, "/ask", {"spot": "  "}, secret="hush")[0] == 400
+    assert call(port, "/ask", {"nothing": 1}, secret="hush")[0] == 400
+    assert doc["asked"] == ["malibu", "atlantis"]
+
+
 def test_preflight_lets_the_site_call_from_a_browser(agent):
     agent, port, *_ = agent
     request = urllib.request.Request(f"http://127.0.0.1:{port}/control", method="OPTIONS")
@@ -178,3 +209,68 @@ def test_remote_cli_needs_the_secret(monkeypatch, capsys):
     monkeypatch.delenv("SURFCAST_PUBLISH_SECRET", raising=False)
     assert main(["remote", "--", "--button", "23"]) == 2
     assert "SURFCAST_PUBLISH_SECRET" in capsys.readouterr().err
+
+
+class StillPipeline:
+    """A face-swap pipeline that needs no camera: the same tiny 'JPEG' every frame."""
+
+    def next_frame(self):
+        return "frame", None
+
+    def capture(self):
+        return None, None
+
+    def swap(self, frame, target, image, face):
+        return frame
+
+    def encode(self, frame):
+        return b"\xff\xd8" + frame.encode()
+
+
+@pytest.fixture
+def pro(demo_page):
+    status_port, _ = demo_page
+    stream = faceswap.Streamer(StillPipeline(), fps=100, idle_poll_s=0.01, log=lambda t: None)
+    stream.start()
+    agent = remote.Remote(
+        "hush",
+        ["--web", str(status_port)],
+        launch=fake_launch([]),
+        log=lambda t: None,
+        stream=stream,
+    )
+    server = agent.serve(0)
+    yield agent, server.server_address[1], stream
+    agent.stop()
+    stream.close()
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_face_swap_stream_is_served_next_to_the_api(pro):
+    agent, port, stream = pro
+    status, body, _ = call(port, "/status.json")
+    assert body["faceswap"]["available"] is True and body["faceswap"]["watchers"] == 0
+
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/faceswap.mjpg", timeout=5) as response:
+        assert response.headers["Content-Type"] == faceswap.MJPEG_CONTENT_TYPE
+        assert response.readline().strip() == b"--surfcastframe"
+        assert response.readline().strip() == b"Content-Type: image/jpeg"
+        assert response.readline().strip() == b"Content-Length: 7"
+        assert response.readline() == b"\r\n"
+        assert response.read(7) == b"\xff\xd8frame"
+        assert call(port, "/status.json")[1]["faceswap"]["watchers"] == 1
+
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/faceswap.jpg", timeout=5) as response:
+        assert response.headers["Content-Type"] == "image/jpeg"
+        assert response.read() == b"\xff\xd8frame"
+    time.sleep(0.05)
+    assert call(port, "/status.json")[1]["faceswap"]["watchers"] == 0
+
+
+def test_without_a_stream_the_face_swap_routes_say_so(agent):
+    agent, port, *_ = agent
+    status, body, _ = call(port, "/faceswap.mjpg")
+    assert status == 404 and "--faceswap" in body["error"]
+    assert call(port, "/faceswap.jpg")[0] == 404
+    assert call(port, "/status.json")[1]["faceswap"] == {"available": False}

@@ -33,7 +33,7 @@ from surfcast.client import ForecastError, SurfForecastClient
 from surfcast.format import render_table
 from surfcast.models import Forecast, ForecastHour, Spot
 from surfcast.motor import Motor
-from surfcast.screen import Screen
+from surfcast.screen import Screen, leaves
 from surfcast.spots import ALIASES, SPOTS, _normalize, find_spot
 
 SAMPLE_RATE = 16000
@@ -608,6 +608,8 @@ def listen(
     With a ``button``, speech is ignored until it is pressed; the press asks "Which spot?" and
     the next thing said is the question, no wake phrase needed. With a ``default_spot`` too,
     an unknown name gets that spot, and so does saying nothing for ``answer_after`` seconds.
+    A ``screen`` that can take typed questions (the live web page: it has an ``on_ask``) gets
+    them answered too, no button press or wake phrase needed.
     """
     gate = MicGate(chunks)
     speak = gate.guard(speak)
@@ -645,6 +647,24 @@ def listen(
             if motor and hours:
                 motor.show(wave_period(hours, day_offset(text)))
             return True
+
+    def typed(text: str) -> str | None:
+        """A spot typed on the live page: answer it in the background, or say why not."""
+        try:
+            find_spot(text)
+        except (KeyError, ValueError) as exc:
+            return str(exc.args[0] if exc.args else exc)
+
+        def reply() -> None:
+            if answer(text) and once:
+                stop.set()
+
+        threading.Thread(target=reply, daemon=True).start()
+        return None
+
+    for sink in leaves(screen):
+        if hasattr(sink, "on_ask"):
+            sink.on_ask = typed
 
     def pressed() -> None:
         speak("Which spot?")

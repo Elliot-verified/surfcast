@@ -4,6 +4,8 @@
 #   sudo systemctl daemon-reload && sudo systemctl enable --now surfcast-remote
 # Needs /home/pi/.config/surfcast/remote.env with SURFCAST_PUBLISH_SECRET=<the site's demo secret>,
 # and `sudo tailscale funnel --bg 8080` run once so the site can reach port 8080 from the internet.
+# The --faceswap line needs the webcam plugged in and `pip install -e ".[faceswap]"` in the venv;
+# drop it to run without the "surf like a pro" stream.
 [Unit]
 Description=Kinetic Surf Report: start/stop the demo from the public site
 After=network-online.target tailscaled.service
@@ -16,6 +18,7 @@ EnvironmentFile=/home/pi/.config/surfcast/remote.env
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/home/pi/surfcast/.venv/bin/surfcast remote --port 8080 \
   --allow-origin https://kinetic-surf-report.vercel.app \
+  --faceswap hardware/faceswap/surfer.mp4 --faceswap-camera /dev/video0 \
   --before "sudo -n systemctl stop piscreen" --after "sudo -n systemctl start piscreen" \
   -- --button 23 --motor tcp:5555 --default-spot rockaway --screen --web 8000 \
      --mic plughw:2,0 --speaker plughw:3,0
