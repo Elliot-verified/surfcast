@@ -18,6 +18,22 @@
   #message {
     color: #9fb3c8; font-size: clamp(18px, 3vw, 32px); min-height: 1.4em; margin-bottom: 2vh;
   }
+  /* The typed-spot box: big and centred, right under the message. */
+  #ask { display: flex; gap: 1vw; justify-content: center; align-items: stretch; margin: 0 auto 4vh;
+         width: min(92vw, 720px); }
+  #ask input {
+    flex: 1 1 auto; min-width: 0; background: #0b1a2c; color: #f3f6fa;
+    border: 2px solid #2a3f63; border-radius: 14px; padding: 0.45em 0.8em;
+    font-size: clamp(22px, 3.6vw, 40px); text-align: center;
+  }
+  #ask input:focus { outline: none; border-color: #5ec8ff; }
+  #ask input::placeholder { color: #5a6b80; }
+  #ask button {
+    border: 0; border-radius: 14px; padding: 0 1em; font-size: clamp(22px, 3.6vw, 40px);
+    font-weight: 700; cursor: pointer; color: #06111f; background: #5ec8ff;
+  }
+  #ask input:disabled, #ask button:disabled { opacity: 0.4; cursor: default; }
+  #ask-note { color: #9fb3c8; font-size: clamp(15px, 2vw, 22px); min-height: 1.4em; margin-bottom: 3vh; }
   #spot {
     font-size: clamp(32px, 7vw, 96px); font-weight: 700; letter-spacing: -0.02em;
     margin: 0 0 1vh;
@@ -73,7 +89,6 @@
     cursor: pointer; color: #06111f; background: #b9f26d;
   }
   #controls button.stop { background: #ffc864; }
-  #controls button.go { background: #5ec8ff; }
   #controls button:disabled { opacity: 0.4; cursor: default; }
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
          background: #5a6b80; margin-right: 6px; vertical-align: middle; }
@@ -86,6 +101,11 @@
 <main>
   <header>Kinetic Surf Report</header>
   <div id="message">Looking for the Pi...</div>
+  <form id="ask" autocomplete="off">
+    <input id="typed" placeholder="type a surf spot, e.g. malibu" autocomplete="off" disabled>
+    <button id="go" type="submit" disabled>Go</button>
+  </form>
+  <div id="ask-note"></div>
   <div class="stage">
     <section id="report" class="hidden">
       <h1 id="spot"></h1>
@@ -112,8 +132,6 @@
   <input id="secret" type="password" placeholder="demo secret" autocomplete="off">
   <button id="start" disabled>Start demo</button>
   <button id="stop" class="stop" disabled>Stop demo</button>
-  <input id="typed" placeholder="or type a spot, e.g. malibu" autocomplete="off" disabled>
-  <button id="go" class="go" disabled>Go</button>
   <span id="control-note"></span>
 </footer>
 <script>
@@ -226,26 +244,25 @@
   function askSpot() {
     var secret = document.getElementById("secret").value.trim();
     var spot = document.getElementById("typed").value.trim();
-    if (!secret) { text("control-note", "Enter the demo secret first."); return; }
-    if (!spot) { text("control-note", "Type a surf spot first."); return; }
+    if (!secret) { text("ask-note", "Enter the demo secret first."); return; }
+    if (!spot) { text("ask-note", "Type a surf spot first."); return; }
     localStorage.setItem("demo-secret", secret);
-    text("control-note", "Asking about " + spot + "...");
+    text("ask-note", "Asking about " + spot + "...");
     fetch(PI + "/ask", {
       method: "POST",
       headers: {"Content-Type": "application/json", "Authorization": "Bearer " + secret},
       body: JSON.stringify({spot: spot}),
     }).then(function (r) {
-      if (r.status === 401) { text("control-note", "Wrong secret."); return; }
+      if (r.status === 401) { text("ask-note", "Wrong secret."); return; }
       return r.json().then(function (j) {
-        if (r.ok) { text("control-note", "Asked about " + j.asked + "."); document.getElementById("typed").value = ""; }
-        else { text("control-note", j.error || ("The Pi answered " + r.status + ".")); }
+        if (r.ok) { text("ask-note", "Asked about " + j.asked + "."); document.getElementById("typed").value = ""; }
+        else { text("ask-note", j.error || ("The Pi answered " + r.status + ".")); }
       });
-    }).catch(function () { text("control-note", "Could not reach the Pi."); });
+    }).catch(function () { text("ask-note", "Could not reach the Pi."); });
   }
 
   document.getElementById("secret").value = localStorage.getItem("demo-secret") || "";
-  document.getElementById("go").onclick = askSpot;
-  document.getElementById("typed").onkeydown = function (e) { if (e.key === "Enter") askSpot(); };
+  document.getElementById("ask").onsubmit = function (e) { e.preventDefault(); askSpot(); };
   document.getElementById("start").onclick = function () { ask("running"); };
   document.getElementById("stop").onclick = function () { ask("stopped"); };
   poll();
