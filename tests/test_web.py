@@ -56,9 +56,9 @@ def test_page_starts_waiting_and_then_serves_the_answer(page):
 
 def test_page_keeps_the_last_answer_under_a_message(page):
     page.show("Malibu (Surfrider)", 2.0, 10.0)
-    page.message("Press the button, then say a surf spot.")
+    page.message("Type in a surf spot.")
     state = json.loads(get(page.port, "/status.json")[2])
-    assert state["message"] == "Press the button, then say a surf spot."
+    assert state["message"] == "Type in a surf spot."
     assert state["spot"] == "Malibu" and state["rpm"] == 6
 
 

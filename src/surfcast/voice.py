@@ -681,9 +681,9 @@ def listen(
 
     if button:
         button.on_press = pressed
-        out("Press the button, then say a surf spot.")
+        out("Type in a surf spot.")
         if screen:
-            screen.message("Press the button, then say a surf spot.")
+            screen.message("Type in a surf spot.")
     elif wake:
         out(f'Listening. Ask "what are the waves in rockaway?" or say "{wake}" and a spot name.')
     else:

@@ -43,7 +43,7 @@ def test_speech_is_ignored_until_the_button_is_pressed(client):
         out=printed.append,
     )
     assert rc == 0
-    assert printed[0] == "Press the button, then say a surf spot."
+    assert printed[0] == "Type in a surf spot."
     assert any("Malibu" in line for line in printed)
     assert not any("Rockaway" in line or "Pipeline" in line for line in printed)
     assert push.on_press is not None
