@@ -136,7 +136,11 @@ to run into. The page shows "Pi: offline" whenever the Pi is unreachable.
 ### Starting and stopping from the site
 
 The page's Start and Stop buttons ask for the demo secret once (remembered
-in the browser) and send it to the Pi's API. `surfcast remote` launches
+in the browser) and send it to the Pi's API. The spot box needs no secret:
+anyone on the page can type a spot (the box suggests the ones the demo knows
+and keeps the last few as one-tap buttons), and only known spots are
+accepted. A spot typed while another is being answered waits its turn; only
+the newest one waits, so a burst of typing does not queue up. `surfcast remote` launches
 `surfcast listen` with the arguments given after `--`, interrupts it on
 Stop (so the rods stop), runs the optional `--before` / `--after` commands
 around it, and relaunches it if it dies while wanted. Its `/status.json`

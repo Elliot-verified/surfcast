@@ -457,3 +457,36 @@ def test_typed_spot_on_the_page_is_answered_without_a_press(client):
     assert page.shown and page.shown[0][0] == "Malibu (Surfrider)"
     assert said and said[0].startswith("Here's Malibu on ")
     assert not hasattr(other, "on_ask")
+
+
+def test_spots_typed_while_answering_do_not_pile_up(client):
+    import time
+
+    page = FakeAskPage()
+    said: list[str] = []
+
+    def slow_speak(text):  # the speaker is what makes an answer take a while
+        said.append(text)
+        time.sleep(0.2)
+
+    class Typing(FakeTranscriber):
+        def transcribe(self, chunks):
+            for _chunk in chunks:
+                pass
+            assert page.on_ask("malibu") is None
+            assert page.on_ask("rockaway") is None  # waits its turn...
+            assert page.on_ask("pipeline") is None  # ...and is replaced by the newest
+            deadline = time.monotonic() + 5
+            while len(page.shown) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            time.sleep(0.3)  # long enough for a third answer, if one were coming
+            yield from ()
+
+    rc = voice.listen(
+        Typing([]), [b"\x00" * 10], client, speak=slow_speak, out=lambda t: None, screen=page
+    )
+    assert rc == 0
+    assert [name for name, _, _ in page.shown] == [
+        "Malibu (Surfrider)",
+        "Pipeline, Oahu",
+    ]

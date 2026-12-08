@@ -157,14 +157,13 @@ def test_status_proxies_the_running_demo_and_explains_when_stopped(agent, demo_p
 def test_typed_spot_is_handed_to_the_running_demo(agent, demo_page):
     agent, port, *_ = agent
     _, doc = demo_page
-    assert call(port, "/ask", {"spot": "malibu"})[0] == 401  # the secret is needed, like Start
-    status, body, _ = call(port, "/ask", {"spot": "malibu"}, secret="hush")
+    status, body, _ = call(port, "/ask", {"spot": "malibu"})  # no secret: anyone can ask
     assert status == 409 and body["error"] == remote.NOT_RUNNING
 
     agent.start()
-    status, body, _ = call(port, "/ask", {"spot": " malibu "}, secret="hush")
+    status, body, _ = call(port, "/ask", {"spot": " malibu "})
     assert status == 202 and body == {"asked": "malibu"}
-    status, body, _ = call(port, "/ask", {"spot": "atlantis"}, secret="hush")
+    status, body, _ = call(port, "/ask", {"spot": "atlantis"})
     assert status == 400 and "atlantis" in body["error"]
     assert call(port, "/ask", {"spot": "  "}, secret="hush")[0] == 400
     assert call(port, "/ask", {"nothing": 1}, secret="hush")[0] == 400
@@ -274,3 +273,12 @@ def test_without_a_stream_the_face_swap_routes_say_so(agent):
     assert status == 404 and "--faceswap" in body["error"]
     assert call(port, "/faceswap.jpg")[0] == 404
     assert call(port, "/status.json")[1]["faceswap"] == {"available": False}
+
+
+def test_the_spot_list_is_public(agent):
+    _, port, *_ = agent
+    status, spots, _ = call(port, "/spots")
+    assert status == 200
+    slugs = [s["slug"] for s in spots]
+    assert "malibu" in slugs and slugs == sorted(slugs)
+    assert all(set(s) == {"slug", "name"} and s["name"] for s in spots)

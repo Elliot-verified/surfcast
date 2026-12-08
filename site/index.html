@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kinetic Surf Report</title>
 <style>
-  html, body { height: 100%; margin: 0; }
+  html { height: 100%; margin: 0; }
+  body { min-height: 100%; margin: 0; box-sizing: border-box; }  /* grows past the window when the page is tall, so nothing is cut off at the top */
   body {
     background: #06111f; color: #f3f6fa;
     font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
@@ -33,7 +34,15 @@
     font-weight: 700; cursor: pointer; color: #06111f; background: #5ec8ff;
   }
   #ask input:disabled, #ask button:disabled { opacity: 0.4; cursor: default; }
-  #ask-note { color: #9fb3c8; font-size: clamp(15px, 2vw, 22px); min-height: 1.4em; margin-bottom: 3vh; }
+  #ask-note { color: #9fb3c8; font-size: clamp(15px, 2vw, 22px); min-height: 1.4em; margin-bottom: 1vh; }
+  #recent { display: flex; gap: 0.6em; justify-content: center; flex-wrap: wrap; margin-bottom: 3vh;
+            min-height: 2em; }
+  #recent button {
+    border: 1px solid #2a3f63; border-radius: 999px; padding: 0.3em 0.9em; cursor: pointer;
+    background: transparent; color: #9fb3c8; font-size: clamp(14px, 1.8vw, 20px);
+  }
+  #recent button:hover { border-color: #5ec8ff; color: #f3f6fa; }
+  #recent button:disabled { opacity: 0.4; cursor: default; }
   #spot {
     font-size: clamp(32px, 7vw, 96px); font-weight: 700; letter-spacing: -0.02em;
     margin: 0 0 1vh;
@@ -102,10 +111,12 @@
   <header>Kinetic Surf Report</header>
   <div id="message">Looking for the Pi...</div>
   <form id="ask" autocomplete="off">
-    <input id="typed" placeholder="type a surf spot, e.g. malibu" autocomplete="off" disabled>
+    <input id="typed" list="spots" placeholder="type a surf spot, e.g. malibu" autocomplete="off" disabled>
+    <datalist id="spots"></datalist>
     <button id="go" type="submit" disabled>Go</button>
   </form>
   <div id="ask-note"></div>
+  <div id="recent"></div>
   <div class="stage">
     <section id="report" class="hidden">
       <h1 id="spot"></h1>
@@ -206,8 +217,12 @@
     document.getElementById("start").disabled = !online || c.want === "running";
     document.getElementById("stop").disabled = !online || c.want === "stopped";
     var canType = online && Boolean(c.running);  // a typed spot needs the demo up
-    document.getElementById("typed").disabled = !canType;
+    var typed = document.getElementById("typed");
+    var wasOff = typed.disabled;
+    typed.disabled = !canType;
     document.getElementById("go").disabled = !canType;
+    document.querySelectorAll("#recent button").forEach(function (b) { b.disabled = !canType; });
+    if (canType && wasOff) typed.focus();
   }
 
   function offline() {
@@ -241,28 +256,71 @@
     }).catch(function () { text("control-note", "Could not reach the Pi."); });
   }
 
-  function askSpot() {
-    var secret = document.getElementById("secret").value.trim();
-    var spot = document.getElementById("typed").value.trim();
-    if (!secret) { text("ask-note", "Enter the demo secret first."); return; }
-    if (!spot) { text("ask-note", "Type a surf spot first."); return; }
-    localStorage.setItem("demo-secret", secret);
+  // Spots asked from this browser, newest first, shown as one-tap buttons under the box.
+  function recentSpots() {
+    try { return JSON.parse(localStorage.getItem("recent-spots") || "[]"); } catch (e) { return []; }
+  }
+
+  function showRecent() {
+    var holder = document.getElementById("recent");
+    holder.textContent = "";
+    var canType = !document.getElementById("typed").disabled;
+    recentSpots().forEach(function (spot) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.textContent = spot;
+      b.disabled = !canType;
+      b.onclick = function () { askSpot(spot); };
+      holder.appendChild(b);
+    });
+  }
+
+  function remember(spot) {
+    var spots = recentSpots().filter(function (s) { return s.toLowerCase() !== spot.toLowerCase(); });
+    spots.unshift(spot);
+    localStorage.setItem("recent-spots", JSON.stringify(spots.slice(0, 6)));
+    showRecent();
+  }
+
+  // Anyone can ask: no secret needed. The box empties and keeps focus, ready for the next spot.
+  function askSpot(given) {
+    var typed = document.getElementById("typed");
+    var spot = (given || typed.value).trim();
+    if (!spot) { text("ask-note", "Type a surf spot first."); typed.focus(); return; }
     text("ask-note", "Asking about " + spot + "...");
     fetch(PI + "/ask", {
       method: "POST",
-      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + secret},
+      headers: {"Content-Type": "application/json"},
       body: JSON.stringify({spot: spot}),
     }).then(function (r) {
-      if (r.status === 401) { text("ask-note", "Wrong secret."); return; }
       return r.json().then(function (j) {
-        if (r.ok) { text("ask-note", "Asked about " + j.asked + "."); document.getElementById("typed").value = ""; }
+        if (r.ok) { text("ask-note", "Asked about " + j.asked + ". Type another any time."); typed.value = ""; remember(spot); }
         else { text("ask-note", j.error || ("The Pi answered " + r.status + ".")); }
+        typed.focus();
       });
     }).catch(function () { text("ask-note", "Could not reach the Pi."); });
   }
 
+  // Every spot the Pi knows, so the box suggests names as you type.
+  function loadSpots() {
+    fetch(PI + "/spots", {cache: "no-store"})
+      .then(function (r) { return r.json(); })
+      .then(function (spots) {
+        var list = document.getElementById("spots");
+        list.textContent = "";
+        spots.forEach(function (s) {
+          var o = document.createElement("option");
+          o.value = s.name;
+          list.appendChild(o);
+        });
+      })
+      .catch(function () {});
+  }
+
   document.getElementById("secret").value = localStorage.getItem("demo-secret") || "";
   document.getElementById("ask").onsubmit = function (e) { e.preventDefault(); askSpot(); };
+  showRecent();
+  loadSpots();
   document.getElementById("start").onclick = function () { ask("running"); };
   document.getElementById("stop").onclick = function () { ask("stopped"); };
   poll();

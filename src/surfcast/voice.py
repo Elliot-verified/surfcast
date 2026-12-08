@@ -648,16 +648,35 @@ def listen(
                 motor.show(wave_period(hours, day_offset(text)))
             return True
 
+    queue_lock = threading.Lock()
+    queued: list[str] = []  # the latest typed spot waiting its turn; a newer one replaces it
+    answering = [False]
+
     def typed(text: str) -> str | None:
-        """A spot typed on the live page: answer it in the background, or say why not."""
+        """A spot typed on the live page: answer it in the background, or say why not.
+
+        Spots typed while one is still being answered do not pile up: only the newest
+        waits, and it is answered as soon as the current one is done.
+        """
         try:
             find_spot(text)
         except (KeyError, ValueError) as exc:
             return str(exc.args[0] if exc.args else exc)
+        with queue_lock:
+            queued[:] = [text]
+            if answering[0]:
+                return None
+            answering[0] = True
 
         def reply() -> None:
-            if answer(text) and once:
-                stop.set()
+            while True:
+                with queue_lock:
+                    if not queued:
+                        answering[0] = False
+                        return
+                    spot = queued.pop()
+                if answer(spot) and once:
+                    stop.set()
 
         threading.Thread(target=reply, daemon=True).start()
         return None

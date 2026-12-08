@@ -5,7 +5,9 @@ or reachable on the hotspot). The public page polls it and presses its buttons a
 
     GET  /control              {"running": bool, "want": "running"|"stopped", "since": ...}
     POST /control {"want": "running"|"stopped"}   needs "Authorization: Bearer <demo secret>"
-    POST /ask {"spot": "malibu"}   a typed spot, answered as if it had been said (same secret)
+    POST /ask {"spot": "malibu"}   a typed spot, answered as if it had been said; no secret,
+                               so anyone on the page can ask (only known spots are accepted)
+    GET  /spots                [{"slug": "malibu", "name": "Malibu (First Point), CA"}, ...]
     GET  /status.json          what the demo last answered (proxied from the running demo's
                                own page, or the last answer with a "stopped" note), plus a
                                "faceswap" entry saying whether the face-swap stream is up
@@ -33,6 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from surfcast import faceswap
+from surfcast.spots import SPOTS
 
 DEFAULT_PORT = 8080
 STOP_GRACE_S = 20.0
@@ -68,6 +71,11 @@ def status_port_of(listen_args: list[str]) -> int | None:
         if arg.startswith("--web="):
             return int(arg.split("=", 1)[1])
     return None
+
+
+def spot_list() -> list[dict[str, str]]:
+    """Every spot the demo knows, for the page's autocomplete: slug and full name."""
+    return [{"slug": slug, "name": spot.name} for slug, spot in sorted(SPOTS.items())]
 
 
 class Remote:
@@ -230,6 +238,8 @@ class Remote:
                         faceswap.send_stream(self, remote.stream, remote.allow_origin)
                     else:
                         faceswap.send_snapshot(self, remote.stream, remote.allow_origin)
+                elif path == "/spots":
+                    self._send(200, spot_list())
                 elif path == "/":
                     self._send(200, {"service": "surfcast remote", **remote.state()})
                 else:
@@ -241,7 +251,7 @@ class Remote:
                     self._send(404, {"error": "not found"})
                     return
                 auth = (self.headers.get("Authorization") or "").strip()
-                if auth != f"Bearer {remote._secret}":
+                if path == "/control" and auth != f"Bearer {remote._secret}":
                     self._send(401, {"error": "wrong or missing demo secret"})
                     return
                 try:
@@ -250,7 +260,7 @@ class Remote:
                 except ValueError:
                     self._send(400, {"error": "the body must be JSON"})
                     return
-                if path == "/ask":
+                if path == "/ask":  # open to anyone: a spot name is all it takes
                     spot = body.get("spot") if isinstance(body, dict) else None
                     if not isinstance(spot, str) or not spot.strip():
                         self._send(400, {"error": "please name a surf spot"})
