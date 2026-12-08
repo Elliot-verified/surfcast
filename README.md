@@ -143,9 +143,12 @@ accepted. A spot typed while another is being answered waits its turn; only
 the newest one waits, so a burst of typing does not queue up. `surfcast remote` launches
 `surfcast listen` with the arguments given after `--`, interrupts it on
 Stop (so the rods stop), runs the optional `--before` / `--after` commands
-around it, and relaunches it if it dies while wanted. Its `/status.json`
-proxies the running demo's own page, so the public page shows the same
-spot, height, period and rod speed.
+around it, and relaunches it if it dies while wanted. It writes the last
+wish ("running" or "stopped") to `~/.config/surfcast/remote.want`, so after
+a reboot or a service restart a demo that was running comes straight back
+without anyone pressing Start (`--state ""` turns that off). Its
+`/status.json` proxies the running demo's own page, so the public page
+shows the same spot, height, period and rod speed.
 
 ```bash
 SURFCAST_PUBLISH_SECRET=... surfcast remote --port 8080 \

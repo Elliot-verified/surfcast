@@ -192,6 +192,42 @@ def test_watch_relaunches_a_demo_that_died_while_wanted(demo_page):
     assert not agent.running and len(launched) == 2
 
 
+def test_the_wish_survives_a_restart(demo_page, tmp_path):
+    """After a reboot the service comes back; a demo that was running comes back with it."""
+    state = tmp_path / "deep" / "remote.want"
+    launched: list[list[str]] = []
+    logs: list[str] = []
+    first = remote.Remote(
+        "hush", [], launch=fake_launch(launched), log=logs.append, state_file=state
+    )
+    assert first.remembered() is None and first.resume() is False  # nothing written yet
+    assert not first.running
+
+    first.start()
+    assert state.read_text() == "running\n"
+    first.proc.kill()  # the Pi loses power: no stop() ever runs
+    first.proc.wait()
+
+    second = remote.Remote(
+        "hush", [], launch=fake_launch(launched), log=logs.append, state_file=state
+    )
+    assert second.remembered() == "running"
+    assert second.resume() is True and second.running and len(launched) == 2
+    assert any("bringing it back" in line for line in logs)
+
+    second.stop()
+    assert state.read_text() == "stopped\n"
+    third = remote.Remote("hush", [], launch=fake_launch(launched), state_file=state)
+    assert third.resume() is False and len(launched) == 2
+
+    state.write_text("maybe\n")  # garbage is ignored
+    assert third.remembered() is None
+    unsaved = remote.Remote("hush", [], launch=fake_launch(launched))
+    unsaved.start()
+    assert unsaved.remembered() is None  # no state file: nothing to resume from
+    unsaved.stop()
+
+
 def test_remote_cli_takes_the_listen_arguments_after_a_double_dash():
     argv, listen_args = remote.split_listen_args(
         ["remote", "--port", "8081", "--after", "echo done", "--", "--button", "23"]
@@ -199,6 +235,8 @@ def test_remote_cli_takes_the_listen_arguments_after_a_double_dash():
     assert listen_args == ["--button", "23"]
     args = build_parser().parse_args(argv)
     assert args.command == "remote" and args.port == 8081 and args.after == "echo done"
+    assert args.state == str(remote.DEFAULT_STATE_FILE)
+    assert build_parser().parse_args(["remote", "--state", ""]).state == ""
     assert remote.split_listen_args(["ask", "malibu"]) == (["ask", "malibu"], [])
     assert remote.status_port_of(["--web", "8000", "--screen"]) == 8000
     assert remote.status_port_of(["--screen"]) is None

@@ -154,6 +154,13 @@ def build_parser() -> argparse.ArgumentParser:
     rm.add_argument("--before", metavar="CMD", help="shell command to run before each start")
     rm.add_argument("--after", metavar="CMD", help="shell command to run after each stop")
     rm.add_argument(
+        "--state",
+        metavar="FILE",
+        default=str(remote.DEFAULT_STATE_FILE),
+        help="where to remember whether the demo was running, so it resumes after a reboot "
+        "(default ~/.config/surfcast/remote.want; use an empty string to forget on restart)",
+    )
+    rm.add_argument(
         "--allow-origin",
         metavar="ORIGIN",
         default="*",
@@ -472,6 +479,7 @@ def main(argv: list[str] | None = None, client: SurfForecastClient | None = None
             after=args.after,
             allow_origin=args.allow_origin,
             stream=stream,
+            state_file=args.state or None,
         ).run(args.port)
 
     if args.command == "bridge":

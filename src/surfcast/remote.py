@@ -16,8 +16,9 @@ or reachable on the hotspot). The public page polls it and presses its buttons a
 
 Start launches ``surfcast listen`` with the arguments given after ``--``; Stop interrupts it
 (so the rods stop) and runs the optional ``--after`` command. If the demo dies while it is
-wanted, it is relaunched. Nothing is stored anywhere and nothing polls a server, so there are
-no usage limits to run into.
+wanted, it is relaunched. The last wish ("running" or "stopped") is written to a small state
+file, so after a reboot or a service restart a demo that was running comes straight back
+without anyone pressing Start. Nothing polls a server, so there are no usage limits to run into.
 """
 
 from __future__ import annotations
@@ -32,12 +33,14 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 from surfcast import faceswap
 from surfcast.spots import SPOTS
 
 DEFAULT_PORT = 8080
+DEFAULT_STATE_FILE = Path("~/.config/surfcast/remote.want")
 STOP_GRACE_S = 20.0
 WATCH_EVERY_S = 3.0
 STOPPED_NOTE = "The demo is stopped. Press Start to bring it up."
@@ -90,11 +93,13 @@ class Remote:
         log: Callable[[str], None] = print,
         allow_origin: str = "*",
         stream: faceswap.Streamer | None = None,
+        state_file: Path | str | None = None,
     ) -> None:
         self._secret, self.listen_args = secret, listen_args
         self.before, self.after, self.launch, self.log = before, after, launch, log
         self.allow_origin = allow_origin
         self.stream = stream
+        self.state_file = Path(state_file).expanduser() if state_file else None
         self.status_port = status_port_of(listen_args)
         self.proc: subprocess.Popen | None = None
         self.want = "stopped"
@@ -115,9 +120,30 @@ class Remote:
         if result.returncode != 0:
             self.log(f"remote: the {what} command failed ({result.returncode}): {command}")
 
+    def _remember(self) -> None:
+        """Write the current wish down, so a restarted service can pick it up again."""
+        if self.state_file is None:
+            return
+        try:
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            self.state_file.write_text(self.want + "\n")
+        except OSError as exc:
+            self.log(f"remote: could not write {self.state_file}: {exc}")
+
+    def remembered(self) -> str | None:
+        """The wish a previous run wrote down, if any."""
+        if self.state_file is None:
+            return None
+        try:
+            wish = self.state_file.read_text().strip()
+        except OSError:
+            return None
+        return wish if wish in ("running", "stopped") else None
+
     def start(self) -> None:
         with self._lock:
             self.want = "running"
+            self._remember()
             if self.running:
                 return
             self._shell(self.before, "--before")
@@ -128,6 +154,7 @@ class Remote:
     def stop(self) -> None:
         with self._lock:
             self.want = "stopped"
+            self._remember()
             if self.proc is None:
                 return
             if self.proc.poll() is None:
@@ -288,16 +315,29 @@ class Remote:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
 
+    def resume(self) -> bool:
+        """Bring the demo back if the previous run left it running (after a reboot, say)."""
+        if self.remembered() != "running":
+            return False
+        self.log("remote: the demo was running before the restart; bringing it back")
+        self.start()
+        return True
+
     def run(self, port: int = DEFAULT_PORT) -> int:
         server = self.serve(port)
-        self.log(f"remote: control API on port {server.server_address[1]}; demo stopped")
+        self.log(f"remote: control API on port {server.server_address[1]}")
+        if not self.resume():
+            self.log("remote: demo stopped")
         try:
             while True:
                 time.sleep(WATCH_EVERY_S)
                 self.watch()
         except KeyboardInterrupt:
             if self.running:
+                wish = self.want
                 self.stop()
+                self.want = wish  # the service is going down, not the demo's wish: remember it
+                self._remember()
             return 0
         finally:
             if self.stream:
